@@ -372,10 +372,12 @@ script puente en la computadora los lee, corre md2gcode y manda el
 G-code con el protocolo MQTT v2 ya existente. El diseño completo está
 en `docs-internos/diseno-panel-esp.md`; la seguridad, en `SECURITY.md`.
 
-**Este repo no incluye el firmware completo original** (puente
-ESP32-plotter v2.4), solo el diff de integración (rutas
-`GET/POST /api/md2gcode` en el sketch) y el diseño del puente. El
-firmware y el remitente viven fuera de este repo.
+**El sketch (firmware ESP32) no va en este repo**: son proyectos
+separados. El sketch vive en el repo del plotter,
+https://github.com/MuseByXerphy/esp32-plotter-bridge (privado), donde
+van las rutas `GET/POST /api/md2gcode`. Este repo solo trae el lado de
+la computadora: el puente `md2gcode_puente.py`, su copia del remitente
+`enviar_gcode.py` y el diseño de la integración.
 
 ### Arquitectura
 
