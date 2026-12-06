@@ -1,0 +1,21 @@
+# Dependencias de md2gcode (versiones fijadas y verificadas en PyPI
+# con `pip index versions` el 2026-12-06; todas existen y son la última
+# disponible a esa fecha). Python 3.12.3 (ver pruebas/pip-freeze.txt,
+# freeze completo del venv ~/workspace/.venvs/glyphs donde se corrió
+# la prueba de equivalencia).
+
+# Base (motor + G-code + PDF): imprescindibles.
+reportlab==5.1.3
+numpy==2.5.5
+mistune==3.4.0
+hershey-fonts==2.1.0
+pypdf==7.2.0
+
+# Opcional: solo para LaTeX ($...$ / $$...$$) y gráficas de funciones
+# (bloques ```plot```). Sin matplotlib, las fórmulas se omiten sin
+# romper el documento y los plots no se dibujan (ver README).
+# Ver requirements-optional.txt
+matplotlib==3.11.2
+
+# La GUI usa tkinter, que NO va por pip: es del sistema
+# (Debian/Ubuntu: sudo apt install python3-tk).

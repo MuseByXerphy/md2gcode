@@ -1,0 +1,14 @@
+# Dependencias opcionales de md2gcode (ver requirements.txt).
+# Instalar solo si se necesitan: pip install -r requirements-optional.txt
+
+# LaTeX ($...$ / $$...$$) y gráficas de funciones (bloques ```plot```).
+# Sin matplotlib, las fórmulas se omiten sin romper el documento.
+matplotlib==3.11.2
+
+# El puente md2gcode <-> panel ESP32 (md2gcode-panel/md2gcode_puente.py
+# y enviar_gcode.py) necesita paho-mqtt >= 2.0: usa
+# CallbackAPIVersion.VERSION2, que no existe en paho 1.x.
+paho-mqtt==2.2.0
+
+# La GUI usa tkinter, que NO va por pip: es del sistema
+# (Debian/Ubuntu: sudo apt install python3-tk).
