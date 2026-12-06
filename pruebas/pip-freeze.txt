@@ -1,0 +1,30 @@
+# Freeze del venv ~/workspace/.venvs/glyphs (Python 3.12.3) donde se
+# corrió la prueba de equivalencia el 2026-12-06. pyflakes es solo una
+# herramienta de desarrollo instalada para este pase de correcciones,
+# no una dependencia de md2gcode. El resto de paquetes (opencv, scipy,
+# paho-mqtt...) pertenecen a otros proyectos que comparten el venv.
+charset-normalizer==3.5.3
+contourpy==1.4.0
+cycler==0.12.1
+fonttools==4.69.1
+Hershey-Fonts==2.1.0
+ImageIO==2.38.2
+kiwisolver==1.5.1
+lazy-loader==0.6
+matplotlib==3.11.2
+mistune==3.4.0
+networkx==3.7
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+packaging==26.4
+paho-mqtt==2.2.0
+pillow==13.0.0
+pyflakes==4.1.0
+pyparsing==3.3.3
+pypdf==7.2.0
+python-dateutil==4.0.0
+reportlab==5.1.3
+scikit-image==0.26.0
+scipy==1.18.1
+tifffile==2026.11.26
+tzdata==2026.6

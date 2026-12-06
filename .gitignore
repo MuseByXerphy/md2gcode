@@ -1,0 +1,25 @@
+__pycache__/
+*.py[cod]
+*.pdf
+*.gcode
+out/
+gcode/
+.venv/
+*.egg-info/
+build/
+dist/
+# Letra real y material privado: nunca debe subir al repo (ver README,
+# sección Privacidad). La prueba usa solo la fuente sintética de ejemplo.
+# /mi_letra.json cubre el archivo junto a la raíz; /mi_letra*.json, los
+# respaldos (.bak) y variantes; /escaneo* y /plantilla.*, los escaneos y
+# plantillas de vectorización de la letra real.
+/mi_letra.json
+/mi_letra*.json
+/escaneo*
+/plantilla.*
+mi_letra.json
+mi_letra*.json
+# Excepción: la fuente SINTÉTICA de ejemplo (3 glifos de trazos rectos)
+# sí va al repo: la prueba de equivalencia la necesita para ser
+# reproducible desde un clon limpio. No es la letra real de nadie.
+!pruebas/mi_letra_ejemplo.json
