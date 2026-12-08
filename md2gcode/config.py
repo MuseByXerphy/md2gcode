@@ -73,7 +73,7 @@ DEFAULT_MERGE_GAP: float = 1.0   # mm antes 0.5
 # Topes anti-DoS de los bloques ```plot``` (hallazgo Claude §6, Alto):
 # sin tope, samples=300000 tarda ~1.5 s y ~150 MB y samples=3000000,
 # ~10 s y ~900 MB (y 78 MB de G-code). Un samples=999999999 cabe en
-# 1024 bytes de texto del panel, así que el tope se aplica al parsear
+# 1024 bytes de texto, así que el tope se aplica al parsear
 # (markdown.py) y de forma defensiva al renderizar (plots.py).
 PLOT_MAX_SAMPLES: int = 5000
 PLOT_MAX_MM: float = 500.0   # ancho/alto máximos de una gráfica (mm)

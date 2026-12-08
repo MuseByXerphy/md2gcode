@@ -21,7 +21,7 @@ un directorio temporal; aquí solo se reportan hashes y conteos).
 
 Y cobertura del segundo pase (hallazgos Claude §3/§6): opciones del CLI
 realista (--bloques-cero, --trazo-plano, --gotas, --tono), --blank del
-CLI del motor, landscape en PDF, setters del puente con valores no
+CLI del motor, landscape en PDF, setters con valores no
 predeterminados, samples enorme acotado, plot con y constante,
 BLANCO500, red de seguridad por gráfica, no mutar el jitter del
 llamador y estadísticas con LC_ALL=C.
@@ -865,7 +865,7 @@ def run_all():
         d = f"rc orig={p.returncode} mod={q.returncode}"
     report("límite: orientation landscape en PDF (mismo dibujo: puntos, tol 0.5 pt)", ok, d)
 
-    # 6d) setters del puente con valores NO predeterminados (Claude §3):
+    # 6d) setters con valores NO predeterminados (Claude §3):
     # cap_body 7.0, márgenes 5/5/3/3, line_gap 0.4, jitter seed 7.
     # El driver corre en procesos separados (los setters mutan globales).
     driver = Path(__file__).resolve().parent / "driver_setters.py"
@@ -886,7 +886,7 @@ def run_all():
         d = d.strip()
     else:
         d = f"rc orig={p.returncode} mod={q.returncode} — {p.stderr[-300:] or q.stderr[-300:]}"
-    report("puente: setters no predeterminados (cap 7, márgenes 5/5/3/3, gap 0.4, seed 7)", ok, d)
+    report("setters no predeterminados (cap 7, márgenes 5/5/3/3, gap 0.4, seed 7)", ok, d)
 
     # 6e) samples enorme queda acotado (DoS, hallazgo Claude §6 Alto;
     # divergencia documentada: el original tardaría ~10 s y ~900 MB con
