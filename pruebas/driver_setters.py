@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Driver para la prueba de equivalencia: aplica los setters que usa el
-puente (cap_body distinto, márgenes no cero, jitter con seed distinta)
-y convierte un .md a G-code.
+"""Driver para la prueba de equivalencia: aplica los setters con valores
+no predeterminados (cap_body distinto, márgenes no cero, jitter con seed
+distinta) y convierte un .md a G-code.
 
 Se corre dos veces con el mismo .md: una contra el md2gcode.py original
 (copiado a un temporal, con mi_letra.json sintética junto a él) y otra
@@ -28,8 +28,8 @@ def main() -> None:
     ap.add_argument("--font-path", default=None)
     args = ap.parse_args()
 
-    # Setters del puente con valores NO predeterminados (como los mandaría
-    # el panel): cap_body 7.0 en vez de 9.0, márgenes no cero, interlineado
+    # Setters con valores NO predeterminados: cap_body 7.0 en vez de 9.0,
+    # márgenes no cero, interlineado
     # 0.4 en vez de 0.2, jitter con seed 7 en vez de 11.
     md2gcode.set_cap_heights({"body": 7.0, "h1": 7.0, "h2": 6.0})
     md2gcode.set_page_margins(left=5.0, right=5.0, top=3.0, bottom=3.0)

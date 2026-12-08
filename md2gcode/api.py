@@ -33,7 +33,7 @@ def _resolve_font_key(font_key: str) -> str:
 
 def _check_strict_font(font_key: str, font_path: Optional[str], eng: "TextEngine",
                        strict_font: bool) -> None:
-    """Modo estricto de fuente (B6, para el puente): si strict_font es
+    """Modo estricto de fuente (B6): si strict_font es
     True y se pidió una fuente personalizada (font con 'custom', o
     --font-path explícito) y no se pudo cargar su JSON, falla con
     ValueError en vez de caer a sans y trazar un trabajo físico con la
@@ -155,7 +155,7 @@ def render_pages(
     Un formato de salida desconocido lanza ValueError (no cae a gcode);
     una fuente desconocida avisa con warnings.warn y usa 'sans'.
     Con strict_font=True, una fuente personalizada que no cargó lanza
-    ValueError en vez de caer a 'sans' (el puente lo usa con True).
+    ValueError en vez de caer a 'sans'.
     """
     _configure_page(orientation)
     output_format = _validate_output_format(output_format)
