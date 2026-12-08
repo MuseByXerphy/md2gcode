@@ -166,7 +166,8 @@ pruebas/
   mi_letra_ejemplo.json fuente SINTÉTICA (3 glifos de líneas rectas,
                         fixture dentro del repo; sin letra real)
   probar_equivalencia.py  original vs modular, un solo comando
-  driver_setters.py     driver de la prueba: setters del puente
+  driver_setters.py     driver de la prueba: setters con valores
+                        no predeterminados
 requirements.txt  dependencias con versiones fijadas
 ```
 
@@ -295,7 +296,7 @@ CRLF, emoji/CJK, LaTeX en lista, fila de tabla más alta que la página,
 copiarla; solo se reportan hashes y conteos). Además, cobertura del
 segundo pase: opciones del CLI realista (`--bloques-cero`,
 `--trazo-plano`, `--gotas`, `--tono`), `--blank` del CLI del motor,
-landscape en PDF, setters del puente con valores no predeterminados,
+landscape en PDF, setters con valores no predeterminados,
 `samples = 1000000` acotado, plot con `y = 2` constante, `BLANCO500`,
 red de seguridad por gráfica, no mutar el jitter del llamador y
 estadísticas con `LC_ALL=C`. Al inicio imprime los SHA-256 de los tres
@@ -364,121 +365,31 @@ copiarla a ningún archivo del paquete). No subas a Git `mi_letra.json`,
 escaneos ni salidas: el `.gitignore` ya los excluye
 (`/mi_letra.json`, `/mi_letra*.json`, `/escaneo*`, `/plantilla.*`).
 
-## Integración ESP32: ajustes de md2gcode desde el panel del plotter
+## Integración con el panel ESP32 (próximamente)
 
-El render Markdown → G-code corre **solo en la computadora**. La ESP32
-no renderiza nada: el panel solo guarda y expone parámetros, y un
-script puente en la computadora los lee, corre md2gcode y manda el
-G-code con el protocolo MQTT v2 ya existente. El diseño completo está
-en `docs-internos/diseno-panel-esp.md`; la seguridad, en `SECURITY.md`.
+Estamos trabajando en la integración con el panel del plotter ESP32:
+poder ajustar los parámetros de md2gcode desde el panel web y mandar
+el documento a trazar sin tocar la computadora. Pronto estará
+disponible. Mientras tanto, md2gcode — el núcleo de este repo — está
+disponible y funcionando: Markdown → PDF con tu letra / G-code, como
+se describe arriba.
 
-**El sketch (firmware ESP32) no va en este repo**: son proyectos
-separados. El sketch vive en el repo del plotter,
-https://github.com/MuseByXerphy/esp32-plotter-bridge (privado), donde
-van las rutas `GET/POST /api/md2gcode`. Este repo solo trae el lado de
-la computadora: el puente `md2gcode_puente.py`, su copia del remitente
-`enviar_gcode.py` y el diseño de la integración.
+El firmware del plotter vive en su propio repo (proyecto separado):
+https://github.com/MuseByXerphy/esp32-plotter-bridge (privado).
 
-### Arquitectura
+## Ampliar tu letra: expansor de glifos
 
-```
-1. Navegador / curl
-     POST /api/md2gcode {font, orientation, cap_body, ..., texto?}
-     ── HTTP, cabecera X-Api-Token ──▶ ESP32 (panel, puerto 80)
-     ESP32 valida → guarda en Preferences (namespace "plotter", claves md*)
-     ◀── 200 {"ok": true, "md2gcode": {...}} ──
+Para añadir glifos nuevos a `mi_letra.json` (letras, símbolos, griegas…),
+usa el expansor de letras:
+https://github.com/MuseByXerphy/md2gcode-glyphs (público).
 
-2. Computadora — md2gcode_puente.py (junto a enviar_gcode.py)
-     GET /api/md2gcode (X-Api-Token) ──▶ ESP32 ──▶ JSON de parámetros
-     Lee texto: archivo .md local (normal) o texto del panel (≤ 1024 B)
-     Importa md2gcode como módulo → set_page_margins / set_cap_heights /
-     set_line_gap_ratio → convert(..., strict_font=True)
-     ──▶ 1..N archivos .gcode (uno por página, 175×210 mm)
+- `generar_plantilla.py` — genera la rejilla manuscrita para escribir
+  los glifos nuevos a mano.
+- `vectorizar_simbolos.py` — vectoriza el escaneo de la rejilla.
+- `fusionar_glifos.py` — fusiona los glifos nuevos en tu fuente.
 
-3. Computadora — enviar_gcode.py (importado por el puente)
-     validar() cada .gcode (≤ 79 car., ASCII, sin M0/M1)
-     GET /api/status → GRBL listo, MQTT conectado, sin trabajo activo
-     MQTT (broker, puerto 1883) ──▶ START|job|total, LINE|seq|gcode,
-     END|job ──▶ ESP32 ──▶ Arduino UNO (GRBL 1.1f, Grbl_Pen_Servo)
-
-4. Mecánica: CNC Shield V3, drivers X/Y, servo SG90 en Z+ (D11).
-```
-
-### Los 15 parámetros (`POST /api/md2gcode`, todos opcionales, PATCH parcial)
-
-| Parámetro JSON | Tipo | Rango válido | Defecto |
-|---|---|---|---|
-| `texto` | string | 0–1024 bytes UTF-8 (sin controles <0x20 salvo `\n` y `\t`); vacío = limpiar | `""` |
-| `font` | string | una de las 10 claves de `FONTS`: `sans`, `sans-medium`, `script`, `script-bold`, `serif`, `serif-italic`, `gothic`, `classic`, `classic-bold`, `mi-letra` | `"sans"` |
-| `orientation` | string | `"portrait"` \| `"landscape"` | `"portrait"` |
-| `cap_body` / `cap_h1` / `cap_h2` / `cap_h3` / `cap_list` | número | 3.0–15.0 mm | 9.0 / 9.0 / 7.5 / 6.0 / 5.0 |
-| `line_gap` | número | 0.0–1.0 (ratio) | 0.2 |
-| `margin_l` / `margin_r` / `margin_t` / `margin_b` | número | 0.0–30.0 mm | 0.0 |
-| `merge_gap` | número | 0.0–5.0 mm | 1.0 |
-| `jitter` | boolean | `true` \| `false` | `false` |
-| `jitter_seed` | entero o `null` | 0–2³¹−1 o `null` (aleatorio) | `null` |
-
-Validación todo o nada antes de escribir RAM/NVS: al primer campo
-inválido, 400 con el nombre del campo y no se guarda nada. Un número
-fuera de rango es 400, no se recorta en silencio.
-
-### Endpoints y códigos
-
-- `GET /api/md2gcode` — exige token; devuelve lo guardado (con
-  `texto_bytes` y `texto_sha` FNV-1a, y el texto solo si cabe).
-- `POST /api/md2gcode` — JSON o formulario; 200 refleja lo guardado.
-- **401** sin token o con token incorrecto; **403** si la cabecera
-  `Origin` es de otro sitio (anti-CSRF, solo frena navegadores);
-  **409** si hay un trabajo en curso (`hayTrabajo()`); **400** si un
-  parámetro no valida (o el texto supera 1024 bytes).
-- Auth en orden: `cors()` → `autorizadoWeb()` → `origenOk()` →
-  `hayTrabajo()` → validación → guardar. El token va en la cabecera
-  `X-Api-Token`, nunca en la URL.
-
-### El puente (`md2gcode_puente.py`)
-
-```
-python3 md2gcode_puente.py [--md archivo.md] [--texto-del-panel]
-    [--api-url http://plotter-esp32.local] [--api-token TOKEN]
-    [--broker test.mosquitto.org] [--job ID] [--salida-dir ./gcode]
-    [--no-enviar] [--font ...] [--orientation ...]
-```
-
-- `--md`: texto en la computadora (lo normal). `--texto-del-panel`:
-  usa el texto guardado en la ESP32 (el puente comprueba
-  `texto_bytes` y `texto_sha` antes de renderizar; si no coinciden, no
-  renderiza). El texto del panel y el del archivo nunca se mezclan.
-- `--no-enviar`: solo genera el G-code, no lo manda (para revisar antes).
-- El puente busca el motor en este orden: `$MD2GCODE_DIR`, la raíz del
-  repo (el paquete `md2gcode/` junto a `md2gcode-panel/`) y el espacio
-  de trabajo (`~/workspace/md2gcode-modular`); nunca el directorio
-  actual. Desde un clon del repo funciona sin variables de entorno.
-- El puente necesita `paho-mqtt==2.2.0` (API >= 2.0,
-  `CallbackAPIVersion.VERSION2`): está fijado en
-  `requirements-optional.txt` de este repo; sin él, el puente no arranca.
-- El token se pasa por `--api-token` o, preferible, por la variable de
-  entorno `PLOTTER_TOKEN`; nunca se guarda en el repo ni en el `.md`.
-- El puente llama a `convert()` con `strict_font=True`: si se pidió
-  `mi-letra` y `mi_letra.json` no está en la computadora, falla con
-  error claro antes de enviar nada, en vez de trazar con `sans`.
-- **Multipágina**: cada página es un job MQTT distinto
-  (`{job}-p001`, `{job}-p002`, …). Entre páginas hay que cambiar la
-  hoja a mano (el puente pausa y pide Enter, salvo `--sin-pausa`).
-
-### Seguridad de red — solo LAN de confianza
-
-HTTP sin TLS (puerto 80): el token viaja en claro por la red local.
-MQTT en 1883 plano, sin auth ni TLS. No expongas el panel a internet.
-Ver `SECURITY.md` (modelo de amenaza, NVS sin cifrar, 409/reintentos).
-
-### Recuperación de trabajos parciales
-
-`ABORT|job` detiene el trabajo en curso y descarta su cola, pero **no
-revierte las páginas ya trazadas**: lo que ya dibujó la pluma queda en
-el papel. Para rehacer un documento, cambia la hoja y vuelve a enviar
-desde la primera página. Si la ESP32 se reinicia a mitad de un trabajo,
-el remitente aborta en vez de reenviar desde 0: el trabajo queda
-parcial y hay que reenviarlo entero en una hoja nueva.
+La fuente real nunca va a ningún repo: solo la sintética de pruebas
+(`pruebas/mi_letra_ejemplo.json`).
 
 ## Problemas habituales
 
