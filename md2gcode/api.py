@@ -140,6 +140,7 @@ def render_pages(
     pdf_writer_cls=None,                  # clase escritora de PDF (p. ej. realista)
     pdf_writer_kwargs: Optional[Dict] = None,
     strict_font: bool = False,            # B6: fallar si la fuente pedida no cargó
+    ecuaciones_manuscritas: bool = False, # R2: compositor manuscrito opt-in
 ) -> List:
     """
     Núcleo de la conversión, sin tocar disco: toma texto Markdown ya leído
@@ -171,7 +172,8 @@ def render_pages(
                     natural_inicio=natural_inicio, natural_resto=natural_resto,
                     bloques_cero=bloques_cero,
                     pdf_writer_cls=pdf_writer_cls,
-                    pdf_writer_kwargs=pdf_writer_kwargs)
+                    pdf_writer_kwargs=pdf_writer_kwargs,
+                    ecuaciones_manuscritas=ecuaciones_manuscritas)
     return layout.run(blocks, font_name=font_key)
 
 
@@ -193,6 +195,7 @@ def convert(
     verbose: bool = False,                # M1: False = no imprime el resumen
     strict_font: bool = False,            # B6: fallar si la fuente pedida no cargó
     encoding_errors: str = "strict",      # B5: UTF-8 estricto por defecto
+    ecuaciones_manuscritas: bool = False, # R2: compositor manuscrito opt-in
 ) -> List[Path]:
     """Convierte un .md a .gcode/.pdf. Con verbose=False (por defecto) no
     imprime nada; la CLI pasa verbose=True. Un formato desconocido lanza
@@ -230,6 +233,7 @@ def convert(
         bloques_cero=bloques_cero,
         pdf_writer_cls=pdf_writer_cls, pdf_writer_kwargs=pdf_writer_kwargs,
         strict_font=strict_font,
+        ecuaciones_manuscritas=ecuaciones_manuscritas,
     )
 
     produced: List[Path] = []
