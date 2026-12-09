@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import io
+import warnings
 from typing import Dict, List, Optional
 
 from . import config
+from . import reglado as _reglado
 from .fields import field_to_segments
 from .fonts import DEFAULT_FONT, TextEngine
 from .latex import latex_to_segments, latex_width_mm, split_latex
@@ -16,6 +19,65 @@ from .plots import plot_to_segments
 from .writers import GCodeWriter, PDFWriter, _HAS_REPORTLAB, _PDFCanvas, _PDF_MM
 
 
+# Holgura (mm) al comparar un renglón con los bordes de la página: la
+# calibración detectada tiene precisión de décimas de mm, y el último renglón
+# de una hoja cae justo en el borde inferior de la página.
+REGLADO_TOL_BORDE_MM = 0.1
+
+
+def _altura_necesaria_reglado(cfg, cap_max: float, margen_inf: float) -> float:
+    """Altura de página (mm desde CY0) que necesita el bloque COMPLETO de
+    renglones de la calibración para caber en UNA página.
+
+    El bloque reglado va del primer renglón (Y_hoja = primer_renglon_mm) al
+    último (Y_hoja = primer_renglon_mm - (N-1)*paso), y cada línea de texto
+    ocupa cap por encima de su base. En Y de página (Y_pagina = Y_hoja -
+    margen_inf), la parte más alta es primer_renglon_mm - margen_inf + cap.
+    Devuelve esa altura (>= 0).
+
+    No depende del contenido del documento: es la geometría de la
+    calibración. Es deliberadamente conservador (usa el cap máximo de los
+    estilos que pueden ir sobre renglones), porque el objetivo es que el
+    canvas del PDF y el clamp de fonts.py se creen con el alto correcto
+    ANTES de emitir la primera página (TAREA 1).
+    """
+    if cfg is None:
+        return 0.0
+    tope_hoja = float(cfg.alto_hoja_mm) - float(margen_inf)
+    alto = float(cfg.primer_renglon_mm) - float(margen_inf) + float(cap_max)
+    return max(0.0, min(alto, tope_hoja))
+
+
+def _firma_acepta(fn, nombre: str) -> bool:
+    """True si `fn` acepta el kwarg `nombre` (o **kwargs). Se usa para pasar
+    el alto/borde de página a los escritores y a TextEngine.segments por
+    introspección sin asumir su firma."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    if nombre in sig.parameters:
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD
+               for p in sig.parameters.values())
+
+
+# DEFECTO 4 (v2.2): mapeo kind -> clave de CAP_H. 'list_item' -> 'list';
+# 'paragraph' -> 'body'; cualquier otro kind sin clave cae a 'body'.
+_KIND_A_CAP_H = {
+    "h1": "h1", "h2": "h2", "h3": "h3",
+    "paragraph": "body", "list_item": "list",
+}
+
+
+def _cap_de_kind(kind: str) -> float:
+    """CAP_H del estilo de un bloque, con el mapeo correcto para list_item
+    (CAP_H no tiene 'list_item'; la clave es 'list'). Red de seguridad:
+    cualquier kind sin clave cae a 'body'."""
+    clave = _KIND_A_CAP_H.get(kind, "body")
+    return float(config.CAP_H.get(clave, config.CAP_H["body"]))
+
+
 class Layout:
     def __init__(self, eng: TextEngine, merge_gap: float = config.DEFAULT_MERGE_GAP,
                  output_format: str = "gcode",
@@ -23,7 +85,9 @@ class Layout:
                  natural_resto: Optional[float] = None,
                  bloques_cero: int = 0,
                  pdf_writer_cls=None,
-                 pdf_writer_kwargs: Optional[Dict] = None):
+                 pdf_writer_kwargs: Optional[Dict] = None,
+                 reglado_cfg: Optional[_reglado.ConfigReglado] = None,
+                 reglado_margen_inferior_mm: float = 0.0):
         self.eng        = eng
         self.merge_gap  = merge_gap
         self._page_num  = 1
@@ -32,21 +96,12 @@ class Layout:
         self._pages: List[str]     = []
         self._font_name: str        = DEFAULT_FONT   # se actualiza en run()
 
-        # Jitter natural distinto por bloque (antes en run_realista.py, que
-        # envolvía _text_block): si natural_inicio es None, no se toca el
-        # jitter y el comportamiento es el del motor original.
         self._natural_inicio = natural_inicio
         self._natural_resto  = natural_resto
         if natural_inicio is not None:
-            # _text_block muta eng.jitter.natural por bloque; sin esta
-            # copia mutaría el HumanJitterConfig DEL LLAMADOR (o el
-            # global HUMAN_JITTER si no pasó ninguno) — hallazgo Claude
-            # §6, Bajo. La copia es solo para este Layout.
             self.eng.jitter = dataclasses.replace(self.eng.jitter)
         self._bloques_cero   = bloques_cero
         self._text_block_count = 0
-        # Escritor de PDF (antes run_realista.py parcheaba PDFWriter.header
-        # y .emit; ahora se inyecta la clase aquí, por defecto PDFWriter).
         self._pdf_writer_cls = pdf_writer_cls if pdf_writer_cls is not None else PDFWriter
         self._pdf_writer_kwargs = pdf_writer_kwargs or {}
 
@@ -55,29 +110,182 @@ class Layout:
             raise RuntimeError(
                 "reportlab no está instalado — instala con: pip install reportlab"
             )
-        self._flush_count = 0          # nº de páginas ya generadas (gcode o pdf)
-        self._pdf_canvas  = None       # canvas compartido entre páginas (solo pdf)
-        self._pdf_buf     = None       # buffer en memoria que respalda el canvas
+        self._flush_count = 0
+        self._pdf_canvas  = None
+        self._pdf_buf     = None
+        self._pdf_alto    = None
+
+        if reglado_cfg is not None and not isinstance(reglado_cfg, _reglado.ConfigReglado):
+            raise TypeError(
+                "reglado_cfg debe ser reglado.ConfigReglado o None "
+                f"(recibido {type(reglado_cfg).__name__})."
+            )
+        self._reglado_cfg: Optional[_reglado.ConfigReglado] = reglado_cfg
+        self._reglado_cursor: Optional[_reglado.CursorReglado] = (
+            _reglado.CursorReglado(reglado_cfg) if reglado_cfg is not None else None
+        )
+        self._reglado_ultima_y: Optional[float] = None
+        if not (reglado_margen_inferior_mm >= 0.0):
+            raise ValueError("reglado_margen_inferior_mm debe ser >= 0 "
+                             f"(recibido {reglado_margen_inferior_mm!r}).")
+        self._reglado_margen_inf: float = float(reglado_margen_inferior_mm)
+        self.reglado_renglones_omitidos: int = 0
+
+        # ── Crecimiento de página por reglado (TAREA 1) ──────────────────────
+        self._cy_max: float = config.CY1
+        self._cy_max_planificado: float = config.CY1
+        # Aviso una sola vez si TextEngine.segments no acepta alto_pagina_mm
+        # (Defecto 1: sin ese kwarg, fonts.py recorta los glifos a AREA_H).
+        self._avisado_segments_alto = False
+
+    # ── planificación del alto de página (TAREA 1, antes de emitir) ─────────
+    def _planificar_altura(self, blocks: List[Block]) -> None:
+        """Fija self._cy_max ANTES del primer _flush, para que el canvas del
+        PDF y los escritores usen el alto crecido desde la primera página.
+        Solo actúa si hay reglado; sin reglado, _cy_max = CY1 y todo es
+        idéntico al comportamiento original.
+        """
+        if self._reglado_cfg is None:
+            self._cy_max = config.CY1
+            self._cy_max_planificado = config.CY1
+            return
+        cap_max = max(float(v) for v in config.CAP_H.values())
+        for b in blocks:
+            if b.kind in ("h1", "h2", "h3", "paragraph", "list_item"):
+                cap_max = max(cap_max, _cap_de_kind(b.kind))
+        alto = _altura_necesaria_reglado(self._reglado_cfg, cap_max,
+                                         self._reglado_margen_inf)
+        alto = max(float(config.CY1), alto)
+        self._cy_max = alto
+        self._cy_max_planificado = alto
+
+    # ── paso del alto/borde de página a TextEngine.segments (TAREA 1) ───────
+    def _segments_texto(self, text: str, cap_h: float, x: float, y_top: float,
+                        align: str = "left", cell_w: float = 0.0) -> List[Segment]:
+        """Llama a self.eng.segments con el alto y el borde inferior EFECTIVOS
+        de la página, por introspección (fonts.py v2.3 los acepta; un motor
+        antiguo o una subclase sin esos kwargs sigue funcionando con
+        AREA_H / 0.0, comportamiento original intacto).
+
+        Alto efectivo: max(AREA_H, _cy_max). Es el mismo que usan el canvas
+        del PDF y el PDFWriter._bounded. Sin reglado que haga crecer la
+        página, es AREA_H.
+
+        Borde inferior efectivo: CY0 - margen_inf. Con reglado, el borde
+        físico de la hoja en Y_pagina es -margen_inf (= -13.0 con el margen
+        por defecto), no 0.0: así los descendentes de la última línea
+        aceptada (la 'p' de la línea 32, base y_hoja=12.86 -> Y_pagina=-0.14)
+        no se aplastan a 0.0. Sin reglado, es CY0 = 0.0.
+        """
+        alto = max(float(config.AREA_H), float(self._cy_max))
+        min_y = float(config.CY0) - (float(self._reglado_margen_inf)
+                                     if self._reglado_cfg is not None else 0.0)
+        kw = {}
+        if _firma_acepta(self.eng.segments, "alto_pagina_mm"):
+            kw["alto_pagina_mm"] = alto
+        elif not self._avisado_segments_alto:
+            self._avisado_segments_alto = True
+            warnings.warn(
+                "TextEngine.segments no acepta alto_pagina_mm: fonts.py "
+                "recortará los glifos a config.AREA_H (210 mm). Pasa "
+                "alto_pagina_mm a TextEngine.segments para cerrar la TAREA 1.",
+                stacklevel=2)
+        if _firma_acepta(self.eng.segments, "min_y_mm"):
+            kw["min_y_mm"] = min_y
+        return self.eng.segments(text, cap_h, x, y_top,
+                                  align=align, cell_w=cell_w, **kw)
+
+    # ── reglado: consulta y avance ───────────────────────────────────────────
+    def _reglado_activo(self) -> bool:
+        return self._reglado_cursor is not None
+
+    def _reglado_y_siguiente(self) -> Optional[float]:
+        if self._reglado_cursor is None:
+            return None
+        try:
+            return self._reglado_cursor.y_actual()
+        except _reglado.RegladoError:
+            return None
+
+    def _reglado_avanzar(self) -> None:
+        if self._reglado_cursor is not None:
+            try:
+                self._reglado_cursor.avanzar()
+            except _reglado.RegladoError:
+                pass
+
+    def _reglado_reiniciar(self) -> None:
+        if self._reglado_cursor is not None:
+            self._reglado_cursor.reiniciar()
+            self._reglado_ultima_y = None
+
+    def _posicionar_en_renglon(self, cap_h: float) -> Optional[float]:
+        """Y de PÁGINA del renglón actual (Y_hoja - margen), o None si no
+        hay reglado. La página crece por sí sola (TAREA 1) y la última línea
+        se acepta aunque su Y_pagina caiga un poco bajo 0 si sigue dentro de
+        la hoja física (CORRECCIÓN 2)."""
+        if self._reglado_cursor is None:
+            return None
+        reinicios = 0
+        while True:
+            y_hoja = self._reglado_y_siguiente()
+            y = None if y_hoja is None else y_hoja - self._reglado_margen_inf
+            if y is None or (y < config.CY0 - REGLADO_TOL_BORDE_MM and y_hoja < 0.0):
+                if reinicios >= 1:
+                    return None
+                self._flush(self._font_name)
+                self._reglado_reiniciar()
+                reinicios += 1
+                continue
+            if y + cap_h > self._cy_max + REGLADO_TOL_BORDE_MM:
+                tope_fisico = float(self._reglado_cfg.alto_hoja_mm) - self._reglado_margen_inf
+                if y + cap_h <= tope_fisico + REGLADO_TOL_BORDE_MM:
+                    self._cy_max = max(self._cy_max, y + cap_h)
+                else:
+                    self.reglado_renglones_omitidos += 1
+                    if self.reglado_renglones_omitidos == 1:
+                        warnings.warn(
+                            "reglado: hay renglones que no caben ni en la hoja "
+                            "física (alto_hoja_mm - margen inferior); esos "
+                            "renglones no se escriben.",
+                            stacklevel=2)
+                    self._reglado_avanzar()
+                    continue
+            self._reglado_ultima_y = y
+            return y
 
     # ── control de página ─────────────────────────────────────────────────────
+    def _crear_canvas_pdf(self, alto_mm: float) -> None:
+        if self._pdf_canvas is not None and self._pdf_alto == alto_mm:
+            return
+        if self._pdf_canvas is not None:
+            self._pdf_canvas.showPage()
+        self._pdf_buf    = io.BytesIO()
+        self._pdf_canvas = _PDFCanvas(
+            self._pdf_buf, pagesize=(config.AREA_W * _PDF_MM, alto_mm * _PDF_MM),
+        )
+        self._pdf_alto = alto_mm
+
     def _flush(self, font_name: str):
         segs = process_segments(self._segs, self.merge_gap)
 
         if self._output_format == "pdf":
-            if self._pdf_canvas is None:
-                self._pdf_buf    = io.BytesIO()
-                self._pdf_canvas = _PDFCanvas(
-                    self._pdf_buf, pagesize=(config.AREA_W * _PDF_MM, config.AREA_H * _PDF_MM),
-                )
+            alto_pdf = max(float(config.AREA_H), float(self._cy_max))
+            self._crear_canvas_pdf(alto_pdf)
+            kw = {}
+            if _firma_acepta(self._pdf_writer_cls.__init__, "alto_pagina_mm"):
+                kw["alto_pagina_mm"] = float(alto_pdf)
             w = self._pdf_writer_cls(page=self._page_num, font_name=font_name,
-                                     canvas=self._pdf_canvas, **self._pdf_writer_kwargs)
+                                     canvas=self._pdf_canvas,
+                                     **self._pdf_writer_kwargs, **kw)
             w.header()
             w.emit(segs)
             w.footer()
-            # No se llama a w.get(): el canvas es compartido y se serializa
-            # una sola vez al final, en run().
         else:
-            w = GCodeWriter(page=self._page_num, font_name=font_name)
+            kw = {}
+            if _firma_acepta(GCodeWriter.__init__, "alto_pagina_mm"):
+                kw["alto_pagina_mm"] = float(self._cy_max)
+            w = GCodeWriter(page=self._page_num, font_name=font_name, **kw)
             w.header()
             w.emit(segs)
             w.footer()
@@ -86,7 +294,8 @@ class Layout:
         self._flush_count += 1
         self._segs     = []
         self._page_num += 1
-        self._cy        = config.CY1   # CY1 ya refleja la orientación actual
+        self._cy_max    = self._cy_max_planificado
+        self._cy        = self._cy_max
 
     def _fits(self, h: float) -> bool:
         return (self._cy - h) >= config.CY0
@@ -101,19 +310,9 @@ class Layout:
 
     # ── bloques ───────────────────────────────────────────────────────────────
     def _text_block(self, text: str, style: str, indent: float = 0.0) -> None:
-        """
-        Renderiza un bloque de texto con word-wrap, paginando automáticamente
-        cuando una línea no cabe en la página actual.
-
-        IMPORTANTE: el salto de página se hace AQUÍ DENTRO, y solo se sigue
-        dibujando lo que falta. (Antes, esta función devolvía una señal para
-        que el llamador hiciera flush() y volviera a llamarla con el texto
-        COMPLETO desde cero — eso duplicaba en la página nueva las líneas
-        que ya se habían dibujado correctamente en la página vieja.)
-        """
-        # Jitter natural distinto por bloque (opción nativa; antes lo hacía
-        # run_realista.py envolviendo este método): los primeros
-        # `bloques_cero` bloques usan natural_inicio y el resto natural_resto.
+        """Renderiza un bloque de texto con word-wrap, paginando cuando una
+        línea no cabe. Con reglado, cada línea se ancla a la Y del renglón
+        actual; sin reglado, idéntico al original."""
         if self._natural_inicio is not None:
             self._text_block_count += 1
             self.eng.jitter.natural = (self._natural_inicio
@@ -122,73 +321,100 @@ class Layout:
         cap = config.CAP_H[style]
         lh  = self.eng.line_h(cap)
 
-        # Detectar si hay LaTeX en el texto
         fragments = split_latex(text)
         has_latex = any(is_lat for _, is_lat in fragments)
 
         if not has_latex:
-            # Camino rápido sin LaTeX (igual que antes)
             lines = self.eng.wrap(text.split(), config.CW - indent, cap)
             for line_words in lines:
+                if self._reglado_activo():
+                    y_reg = self._posicionar_en_renglon(cap)
+                    if y_reg is not None:
+                        # TAREA 1 / v2.3: pasar el alto crecido a segments().
+                        self._add(self._segments_texto(
+                            " ".join(line_words), cap,
+                            config.CX0 + indent, y_reg + cap,
+                        ))
+                        self._reglado_avanzar()
+                        self._cy = y_reg
+                        self._advance(lh)
+                        continue
                 if not self._fits(lh):
                     self._flush(self._font_name)
-                self._add(self.eng.segments(" ".join(line_words), cap, config.CX0 + indent, self._cy))
+                self._add(self._segments_texto(
+                    " ".join(line_words), cap, config.CX0 + indent, self._cy))
                 self._advance(lh)
             return
 
-        # Con LaTeX: recorrer fragmentos de izquierda a derecha
-        # Por simplicidad, renderizamos en una sola línea (sin word-wrap entre LaTeX)
+        if self._reglado_activo():
+            y_reg = self._posicionar_en_renglon(cap)
+            if y_reg is not None:
+                self._render_latex_line(fragments, cap, indent, y_reg + cap,
+                                        avanzar_flujo=False)
+                self._reglado_avanzar()
+                self._cy = y_reg
+                self._advance(lh)
+                return
         if not self._fits(lh):
             self._flush(self._font_name)
+        self._render_latex_line(fragments, cap, indent, self._cy)
+        self._advance(lh)
 
+    def _render_latex_line(self, fragments, cap: float, indent: float,
+                           y_top: float, avanzar_flujo: bool = True) -> None:
         cur_x = config.CX0 + indent
-        y     = self._cy
+        y     = y_top
 
         for frag, is_lat in fragments:
             frag = frag.strip()
             if not frag:
                 continue
             if is_lat:
-                # Expresión de bloque ($$...$$) — centrada en nueva línea
                 if frag.startswith("$$"):
                     if cur_x > config.CX0 + indent:
-                        self._advance(lh)
+                        if avanzar_flujo:
+                            self._advance(lh_local(cap, self.eng))
+                            y = self._cy
+                        else:
+                            y = y_top
                         cur_x = config.CX0 + indent
-                        y     = self._cy
-                    if not self._fits(lh * 1.8):
+                    if avanzar_flujo and not self._fits(lh_local(cap, self.eng) * 1.8):
                         self._flush(self._font_name)
                         cur_x = config.CX0 + indent
                         y     = self._cy
-                    expr_segs = latex_to_segments(frag, cap * 1.6, config.CX0, self._cy - lh * 1.8)
+                    expr_segs = latex_to_segments(frag, cap * 1.6,
+                                                  config.CX0, y - lh_local(cap, self.eng) * 1.8)
                     self._add(expr_segs)
-                    self._advance(lh * 2.0)
+                    if avanzar_flujo:
+                        self._advance(lh_local(cap, self.eng) * 2.0)
+                        y = self._cy
+                    else:
+                        y = y_top
                     cur_x = config.CX0 + indent
-                    y     = self._cy
                 else:
-                    # Inline $...$
                     expr_segs = latex_to_segments(frag, cap, cur_x, y - cap)
                     w = latex_width_mm(frag, cap)
                     self._add(expr_segs)
                     cur_x += w + self.eng.space_w(cap)
             else:
-                # Texto normal: word por word
                 for word in frag.split():
                     w = self.eng.text_width(word, cap)
                     if cur_x + w > config.CX1 and cur_x > config.CX0 + indent:
-                        self._advance(lh)
                         cur_x = config.CX0 + indent
-                        y     = self._cy
-                        if not self._fits(lh):
-                            self._flush(self._font_name)
-                            cur_x = config.CX0 + indent
-                            y     = self._cy
-                    self._add(self.eng.segments(word, cap, cur_x, y))
+                        if avanzar_flujo:
+                            self._advance(lh_local(cap, self.eng))
+                            y = self._cy
+                            if not self._fits(lh_local(cap, self.eng)):
+                                self._flush(self._font_name)
+                                cur_x = config.CX0 + indent
+                                y     = self._cy
+                        else:
+                            y -= self.eng.line_h(cap)
+                    # TAREA 1 / v2.3: pasar el alto crecido a segments().
+                    self._add(self._segments_texto(word, cap, cur_x, y))
                     cur_x += w + self.eng.space_w(cap)
 
-        self._advance(lh)
-
     def _plot_block(self, cfg: dict):
-        """Renderiza una gráfica y la inserta en el flujo del documento."""
         w_mm = min(cfg.get("width", 80.0), config.CW)
         h_mm = cfg.get("height", 50.0)
         title_txt = cfg.get("title", "")
@@ -202,64 +428,50 @@ class Layout:
             self._advance(pre)
 
         if not self._fits(total_h):
-            return  # No cabe: saltar (simplificado; podría flush)
+            return
 
-        y_base = self._cy - h_mm  # esquina inferior de la gráfica
+        y_base = self._cy - h_mm
 
-        # Obtener segmentos de la gráfica (relativ a 0,0). Una gráfica
-        # que falla no debe perder el documento entero (hallazgo Claude
-        # §6, Medio): se avisa y se sigue con el resto de bloques.
         try:
             raw_segs = plot_to_segments(cfg)
         except Exception as exc:
             print(f"[!] Gráfica descartada ({exc}); se sigue con el resto del documento.")
             return
 
-        # Desplazar al origen actual
         ox = config.CX0
         oy = y_base
 
         displaced: List[Segment] = []
         for seg in raw_segs:
-            pts = [(config._clamp(ox + px, 0, config.AREA_W), config._clamp(oy + py, 0, config.AREA_H))
+            pts = [(config._clamp(ox + px, 0, config.AREA_W),
+                    config._clamp(oy + py, 0, self._cy_max))
                    for px, py in seg.pts]
             if len(pts) >= 2:
                 displaced.append(Segment(pts))
         self._add(displaced)
 
-        # Título encima
         if title_txt:
             cap = config.CAP_H["body"]
             tw  = self.eng.text_width(title_txt, cap)
             tx  = config.CX0 + (w_mm - tw) / 2
-            self._add(self.eng.segments(title_txt, cap, max(config.CX0, tx), self._cy))
+            self._add(self._segments_texto(title_txt, cap, max(config.CX0, tx), self._cy))
 
         self._advance(h_mm)
 
-        # Etiqueta X debajo
         if xlabel:
             cap = config.CAP_H["body"] * 0.85
             tw  = self.eng.text_width(xlabel, cap)
             tx  = config.CX0 + (w_mm - tw) / 2
-            self._add(self.eng.segments(xlabel, cap, max(config.CX0, tx), self._cy))
+            self._add(self._segments_texto(xlabel, cap, max(config.CX0, tx), self._cy))
             self._advance(self.eng.line_h(cap))
 
         self._advance(self.eng.line_h(config.CAP_H["body"]) * 0.5)
 
     def _coords_block(self, fields: List[dict]):
-        """
-        Renderiza un bloque ```coords```/```form```: cada campo se traza en
-        su posición EXACTA (x, y, en mm absolutos de página), SIN tocar el
-        cursor de flujo (self._cy) ni provocar un salto de página. Esto es
-        intencional: estos campos representan datos que van sobre líneas
-        concretas de un formulario ya impreso, no contenido que fluye junto
-        al resto del documento.
-        """
         for i, f in enumerate(fields, 1):
             try:
                 self._add(field_to_segments(self.eng, f))
             except ValueError as exc:
-                # M8: el error identifica el nº de campo dentro del bloque.
                 raise ValueError(f"bloque coords, campo nº {i}: {exc}") from exc
 
     def _hrule(self):
@@ -270,18 +482,6 @@ class Layout:
         self._advance(4.0)
 
     def _table(self, rows: List[List[str]], aligns: List[str]):
-        """
-        Renderiza una tabla Markdown como G-code.
-
-        Correcciones respecto a la versión anterior:
-        • Altura de fila DINÁMICA: se calcula según cuántas líneas necesita
-          la celda con más contenido, por lo que nunca se encima texto.
-        • Escalado EXACTO de columnas: el total siempre es ≤ CW; no se usa
-          max(10.0) que podía volver a causar desborde.
-        • Si una fila no cabe en la página actual se hace flush y se continúa
-          en la página siguiente (excepto para tablas que excedan toda la
-          altura disponible, caso en que se corta).
-        """
         if not rows:
             return
         n = max(len(r) for r in rows)
@@ -295,11 +495,10 @@ class Layout:
         col_w = self._col_widths(rows, n, CAP_H_HDR, CAP_H_BD, PAD_H)
         tw    = sum(col_w)
 
-        # ── Escalar columnas para que quepan exactamente en CW ────────────────
         if tw > config.CW:
-            factor = config.CW / tw          # factor proporcional, siempre < 1
+            factor = config.CW / tw
             col_w  = [w * factor for w in col_w]
-            tw     = sum(col_w)       # ≈ CW (diferencias de punto flotante)
+            tw     = sum(col_w)
 
         x0 = config.CX0
 
@@ -308,7 +507,6 @@ class Layout:
             cap    = CAP_H_HDR if is_hdr else CAP_H_BD
             lh     = self.eng.line_h(cap)
 
-            # ── Pre-calcular líneas de cada celda para obtener altura real ────
             cell_lines: List[List[List[str]]] = []
             for ci, cell in enumerate(row):
                 inner_w = max(1.0, col_w[ci] - 2 * PAD_H)
@@ -318,15 +516,11 @@ class Layout:
             max_lines = max(len(wl) for wl in cell_lines)
             row_h     = max_lines * lh + PAD_V * 2
 
-            # ── Salto de página si la fila no cabe ────────────────────────────
             if not self._fits(row_h):
                 if ri == 0:
-                    # Cabecera no cabe: volcar página actual y reiniciar
                     self._flush(self._font_name)
                 else:
-                    # Fila de datos no cabe: continuar en nueva página
                     self._flush(self._font_name)
-                    # Re-dibujar cabecera en la nueva página antes de esta fila
                     hdr_cap  = CAP_H_HDR
                     hdr_lh   = self.eng.line_h(hdr_cap)
                     hdr_lines: List[List[List[str]]] = []
@@ -349,11 +543,10 @@ class Layout:
                                     continue
                                 ty = yt - PAD_V - li * hdr_lh
                                 if ty - hdr_cap >= yb + PAD_V * 0.5:
-                                    self._add(self.eng.segments(
+                                    self._add(self._segments_texto(
                                         " ".join(wl), hdr_cap,
                                         hcx + PAD_H, ty,
-                                        align=aligns[ci],
-                                        cell_w=iw,
+                                        align=aligns[ci], cell_w=iw,
                                     ))
                             hcx += col_w[ci]
                         self._add([Segment([(x0, yb), (x0 + tw, yb)])])
@@ -366,14 +559,6 @@ class Layout:
                         self._add([Segment([(x0, y_sep), (x0 + tw, y_sep)])])
                         self._advance(hdr_row_h)
 
-            # ── Dibujar fila ──────────────────────────────────────────────────
-            # N3: si la fila sigue siendo más alta que la página útil
-            # tras el flush, el original la dibujaba igualmente con y_bot
-            # por debajo de CY0 (tinta fuera del margen). Aquí se corta
-            # a la altura disponible en la página actual (tras el flush
-            # y el posible re-dibujo de la cabecera) con aviso; las
-            # líneas de celda que no caben ya se omiten por el guarda
-            # ty-cap >= y_bot + PAD_V*0.5.
             disponible = self._cy - config.CY0
             if row_h > disponible:
                 print(f"[!] Fila de tabla más alta que la página "
@@ -383,10 +568,8 @@ class Layout:
             y_top = self._cy
             y_bot = y_top - row_h
 
-            # Línea horizontal superior
             self._add([Segment([(x0, y_top), (x0 + tw, y_top)])])
 
-            # Texto de celdas — una línea por iteración con ty correcto
             cx = x0
             for ci, wrapped_lines in enumerate(cell_lines):
                 inner_w = max(1.0, col_w[ci] - 2 * PAD_H)
@@ -394,27 +577,22 @@ class Layout:
                     if not wl or not any(w.strip() for w in wl):
                         continue
                     ty = y_top - PAD_V - li * lh
-                    # Solo dibujar si el texto cabe dentro del borde inferior
                     if ty - cap >= y_bot + PAD_V * 0.5:
-                        self._add(self.eng.segments(
+                        self._add(self._segments_texto(
                             " ".join(wl), cap,
                             cx + PAD_H, ty,
-                            align=aligns[ci],
-                            cell_w=inner_w,
+                            align=aligns[ci], cell_w=inner_w,
                         ))
                 cx += col_w[ci]
 
-            # Línea horizontal inferior
             self._add([Segment([(x0, y_bot), (x0 + tw, y_bot)])])
 
-            # Líneas verticales
             cx = x0
             for ci in range(n + 1):
                 self._add([Segment([(cx, y_top), (cx, y_bot)])])
                 if ci < n:
                     cx += col_w[ci]
 
-            # Doble línea bajo cabecera
             if is_hdr:
                 y_sep = y_bot + 0.7
                 self._add([Segment([(x0, y_sep), (x0 + tw, y_sep)])])
@@ -424,11 +602,6 @@ class Layout:
         self._advance(self.eng.line_h(CAP_H_BD) * 0.6)
 
     def _col_widths(self, rows, n, cap_h, cap_b, pad_h) -> List[float]:
-        """
-        Calcula el ancho natural mínimo de cada columna.
-        El mínimo base es 10 mm (dos PAD_H + algo de contenido).
-        La escala a CW se aplica en _table(), no aquí.
-        """
         w = [10.0] * n
         for ri, row in enumerate(rows):
             cap = cap_h if ri == 0 else cap_b
@@ -439,12 +612,6 @@ class Layout:
         return w
 
     def _blank_field(self, height_mm: float):
-        """Reserva `height_mm` de espacio realmente en blanco (sin trazo alguno),
-        para que la fórmula se rellene a mano después. Si no cabe en lo que
-        queda de página, salta de página primero (igual que _text_block con
-        una línea de texto). Un BLANCO mayor que la altura útil de la página
-        se recorta a esa altura con aviso (hallazgo Claude §6, Medio):
-        sin recorte, BLANCO500 generaba 3 páginas, dos vacías."""
         usable = config.CY1 - config.CY0
         if height_mm > usable:
             print(f"[!] BLANCO{height_mm:.0f} mayor que la página útil "
@@ -456,16 +623,9 @@ class Layout:
 
     # ── punto de entrada ──────────────────────────────────────────────────────
     def run(self, blocks: List[Block], font_name: str) -> List:
-        """
-        Ejecuta el layout completo sobre los bloques ya parseados.
-
-        Devuelve una lista de páginas:
-          - output_format="gcode" → List[str]: una cadena G-code por página
-            (comportamiento original, sin cambios).
-          - output_format="pdf"   → List[bytes] de UN solo elemento: el PDF
-            completo (multi-página) ya serializado.
-        """
-        self._font_name = font_name   # necesario para flush dentro de _table
+        self._font_name = font_name
+        self._planificar_altura(blocks)
+        self._cy = self._cy_max
         for block in blocks:
             k = block.kind
 
@@ -486,8 +646,8 @@ class Layout:
                 if self._fits(pre):
                     self._advance(pre)
                 self._text_block(block.text, k)
-                if k == "h1":
-                    self._hrule()
+                if k == "h1" and self._fits(4.0):
+                    self._advance(4.0)
 
             elif k == "paragraph":
                 self._text_block(block.text, "body")
@@ -520,3 +680,8 @@ class Layout:
             return [pdf_bytes]
 
         return self._pages
+
+
+# ── helper local (no público) usado por _render_latex_line ──────────────────
+def lh_local(cap: float, eng: TextEngine) -> float:
+    return eng.line_h(cap)

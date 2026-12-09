@@ -2,12 +2,15 @@
 
 Markdown → G-code / PDF para plotter casero, con tu letra. Es el mismo
 motor de `md2gcode.py`, partido en un módulo por responsabilidad. La
-salida es equivalente a la original: **G-code idéntico byte a byte;
-streams del PDF idénticos token a token; el archivo PDF completo es
-idéntico salvo metadatos (fechas e ID de reportlab, ~64 bytes)**. Solo
+salida es equivalente a la original salvo las divergencias intencionadas
+documentadas abajo (H1 la primera): **streams del PDF equivalentes token
+a token** salvo lo documentado, y **G-code equivalente geométricamente**
+(no byte a byte, porque H1 ya no dibuja la línea bajo el título). Solo
 cambia la organización (y las opciones que antes se inyectaban con
 monkey-patching ahora son opciones nativas), más las divergencias
-intencionadas listadas abajo (correcciones de bugs del original).
+intencionadas listadas abajo (correcciones de bugs del original). El
+veredicto de equivalencia lo da `pruebas/probar_equivalencia.py`; este
+README no fija conteos ni afirma PASA.
 
 Flujo:
 
@@ -28,7 +31,6 @@ Dependencias fijadas y verificadas en PyPI el 2026-12-06 (ver
 `requirements.txt`); el freeze completo del venv donde se corrió la
 prueba de equivalencia está en `pruebas/pip-freeze.txt` (Python 3.12.3).
 La GUI usa tkinter, que no va por pip: `sudo apt install python3-tk`.
-
 ## 1. El PDF con tu letra (cli_realista)
 
 Es lo que usas siempre. Sustituye a `run_realista.py` sin parchear nada:
@@ -60,7 +62,6 @@ solo acepta enteros: `BLANCO16.5` no casa con el patrón y se imprime
 como texto (comportamiento del original). Un `BLANCO` mayor que la
 altura útil de la página se recorta a esa altura con aviso (si no,
 `BLANCO500` generaba 3 páginas, dos vacías).
-
 ## 2. A Carta, doble cara (cli_carta)
 
 ```
@@ -106,7 +107,6 @@ python -m md2gcode --gui
 - `--human-jitter` y `--jitter-*`: variación humana del trazo
   (amp, freq, baseline, slant, size, overshoot, pressure, seed, natural).
   Con `--font mi-letra` se activa sola salvo `--no-human-jitter`.
-
 Desde Python:
 
 ```python
@@ -134,9 +134,40 @@ En un bloque `plot`, `samples` se limita a 5000 y `width`/`height` a
 ~150 MB, y 3M muestras ~10 s y ~900 MB). Una expresión constante
 (`y = 2`) dibuja una recta horizontal, sin abortar el documento.
 
+## Reglado (opcional): escribir sobre los renglones de la hoja
+
+El reglado ancla cada línea de texto a un renglón físico de la libreta
+(en vez de fluir por tamaño de letra). La calibración (paso entre
+renglones, primer renglón, alto y ancho de hoja, tipo de hoja y papel)
+puede **detectarse automáticamente de un escaneo o foto** de la hoja, o
+**darse a mano** en un `reglado.json` (formato v1, unidades mm).
+
+```
+# Detectar la calibración de un escaneo y guardarla
+python -m md2gcode.cli_reglado --detectar-reglado hoja.png --salida reglado.json
+
+# Convertir un Markdown aplicando esa calibración
+python -m md2gcode.cli_reglado documento.md --reglado reglado.json
+```
+
+**Crecimiento de página.** Cuando el bloque de renglones detectado es
+más alto que la página, la página **CRECE** lo justo para que todo el
+bloque quepa en **UNA sola página** (no se omiten renglones ni se parte
+el bloque). El alto se planifica **antes de emitir** la primera página,
+así que el PDF y el G-code salen ya con el alto crecido. Ejemplo
+medido: calibración con primer renglón 228.08 mm, paso 6.9427 mm y
+margen inferior 13.0 mm → alto de página 224.08 mm. El mapeo
+hoja-página no cambia (`Y_página = Y_hoja − margen`), así que cada
+línea base sigue coincidiendo con su renglón del escaneo; la última
+línea se acepta en la misma página si su `Y_hoja >= 0` (aunque su
+`Y_página` caiga unas décimas por debajo de 0).
+
+Detalle completo de la CLI, el formato `reglado.json`, el detector y
+las garantías de alineación, en `README-reglado.md`.
+
 ## Estructura
 
-21 archivos `.py` en `md2gcode/` (un módulo por responsabilidad):
+24 archivos `.py` en `md2gcode/` (un módulo por responsabilidad):
 
 ```
 md2gcode/
@@ -161,6 +192,9 @@ md2gcode/
   ai_prompt.py    prompt de sistema para la IA, ejemplo de campos
   carta.py        doble cara en Carta (antes to_notebookCarta.py)
   cli_carta.py    CLI fino de carta.py
+  reglado.py      geometría de papel: ConfigReglado, CursorReglado
+  calibrar_reglado.py  detector de renglones y clasificador de papel
+  cli_reglado.py  CLI optativa de reglado (detectar / convertir)
 pruebas/
   doc_prueba.md         documento sintético que ejercita todo
   mi_letra_ejemplo.json fuente SINTÉTICA (3 glifos de líneas rectas,
@@ -168,15 +202,19 @@ pruebas/
   probar_equivalencia.py  original vs modular, un solo comando
   driver_setters.py     driver de la prueba: setters con valores
                         no predeterminados
+  test_reglado.py       tests de reglado.ConfigReglado / CursorReglado
+  test_calibrar_reglado.py  tests del detector (calibrar_reglado)
+  test_integracion_reglado.py  tests de integración Layout + reglado
 requirements.txt  dependencias con versiones fijadas
 ```
-
 ## Qué cambió respecto al original
 
 Equivalencia de salida demostrada para los casos probados (ver
-"Probar"): G-code byte a byte, streams del PDF idénticos token a token,
-PDF completo idéntico salvo fechas e ID de reportlab (~64 bytes).
-Solo organización y tres cosas que antes se hacían parcheando en
+"Probar"), **salvo las divergencias intencionadas documentadas abajo**
+(H1 la primera): streams del PDF equivalentes token a token, y G-code
+equivalente geométricamente (no byte a byte, porque H1 ya no dibuja la
+línea bajo el título; ver "Divergencias intencionadas"). Solo
+organización y tres cosas que antes se hacían parcheando en
 `run_realista.py`:
 
 - `BLANCOnn` es un `kind` nativo (`blank`) de `Layout.run`; `parse_md`
@@ -204,13 +242,29 @@ para no divergir del original.
 Los globales de página/tipografía siguen en `config.py` (fase 1, la
 más segura): se importa el módulo, no los valores sueltos. Pasar a un
 objeto `PageConfig` queda para una fase 2.
-
 ### Divergencias intencionadas respecto al original
 
 Correcciones de bugs reales del original; en estos casos la salida
 **difiere a propósito** y la prueba de equivalencia lo registra como
 divergencia documentada, no como fallo:
 
+- **H1 — sin línea bajo el título (Ronda 1)**: el original dibujaba,
+  tras cada H1, una línea horizontal de ancho completo (`_hrule`) y
+  avanzaba 4,0 mm. El modular ya no dibuja la línea, pero **conserva el
+  avance de 4,0 mm** (con la misma guarda `_fits(4.0)`), así que el
+  espaciado posterior no cambia. Los `---` explícitos siguen
+  dibujándose. La prueba de equivalencia ignora solo reglas de ancho
+  completo que estén en el original y falten en el modular, y las
+  cuenta: el total ignorado en un documento debe ser igual al nº de
+  bloques H1 de su Markdown (`contar_h1_markdown`); si no cuadra, o si
+  un `---` falta en un lado, FALLA. Quitar la regla perturba además la
+  partición y fusión de trazos cercanos (efecto de `optimize()` /
+  `merge_segments()`): en PDF se admiten vértices a ≤ 1,25 pt del
+  trazado del otro motor (medido: 0,549–1,235 pt; la regla está a
+  16–51 pt) y en G-code se excluye, solo en las páginas con una regla
+  ignorada, la banda de 50 mm bajo ella y 2 mm sobre ella. Coste
+  conocido: dentro de esa banda no se detectaría un trazo perdido; el
+  resto de la página mantiene el 0,05 % de siempre.
 - **P1 — plot con notación científica**: `xrange = -1e-3, 1e-3` se
   rompía en el original (sustituía la `e` de `1e-3` por 2.718… y caía
   al rango por defecto en silencio). Ahora `pi`/`e` solo se sustituyen
@@ -244,7 +298,6 @@ divergencia documentada, no como fallo:
 - **BLANCO mayor que la hoja**: `BLANCO500` generaba 3 páginas, dos
   vacías; ahora el blanco se recorta a la altura útil de la página con
   aviso (2 páginas: una en blanco + texto).
-
 El resto de endurecimientos no cambia la salida en entradas válidas:
 fuente desconocida avisa (`warnings.warn`), formato desconocido es
 `ValueError`, lectura de Markdown en UTF-8 estricto por defecto,
@@ -278,7 +331,6 @@ corruptos.
   `api` y `fields` importa `_parse_coords_block` de `markdown`. Se
   dejan como están por ahora: desacoplarlos es arriesgado y no cambia
   la salida.
-
 ## Probar (equivalencia con el original)
 
 ```
@@ -299,7 +351,10 @@ segundo pase: opciones del CLI realista (`--bloques-cero`,
 landscape en PDF, setters con valores no predeterminados,
 `samples = 1000000` acotado, plot con `y = 2` constante, `BLANCO500`,
 red de seguridad por gráfica, no mutar el jitter del llamador y
-estadísticas con `LC_ALL=C`. Al inicio imprime los SHA-256 de los tres
+estadísticas con `LC_ALL=C`. Al final, la sección 7 son autopruebas
+con datos sintéticos que comprueban que la comparación H1 sigue siendo
+exigente (un trazo perdido, un vértice a 1,5 pt, un `---` ausente o una
+regla de más hacen FALLAR). Al inicio imprime los SHA-256 de los tres
 originales contra los que compara (`md2gcode.py`, `run_realista.py`,
 `to_notebookCarta.py`). Termina imprimiendo PASA o FALLA.
 
@@ -326,35 +381,22 @@ anota como tal. El script usa el python que lo invoca
 la prueba FALLA con mensaje claro indicando la ruta esperada, no da
 PASA omitiendo checks.
 
-Los casos P1, N3 y P8 son divergencias intencionadas (ver arriba): el
-modular corrige el bug y la salida difiere a propósito. Igual para el
-plot con `y = 2` (el original aborta con `TypeError`) y `BLANCO500`
-(el original da 3 páginas, dos vacías; el modular, 2).
+Los casos H1, P1, N3 y P8 son divergencias intencionadas (ver arriba): el
+modular corrige el bug o quita la línea, y la salida difiere a propósito.
+Igual para el plot con `y = 2` (el original aborta con `TypeError`) y
+`BLANCO500` (el original da 3 páginas, dos vacías; el modular, 2).
 
-Resultado (2026-12-06): **PASA** — 32 comprobaciones, 0 fallos.
-Documento de prueba sintético: 8 páginas; G-code con la misma
-cobertura (celdas de 0.05 mm, diferencia simétrica 0% en 7 páginas y
-0.011% en landscape p008: el original llega a X=-0.135 e Y=210.005 y
-el modular clampa a 0/210, y eso puede invertir un trazo o cambiar una
-fusión — mismo dibujo, distinto orden de recorrido); streams del PDF
-con la misma estructura y coordenadas iguales salvo ≤0.38 pt (0.13 mm)
-por el clamp P5; PDF completo idéntico salvo fechas e ID de reportlab
-(metadatos, 64 bytes) y ese clamp; Carta: 4 impares + 4 pares, offsets
-(65.06, 91.84) pt en impares y (50.88, 91.84) pt en pares, streams con
-la misma tolerancia. Con la fuente real: 9 páginas, streams y G-code
-con el mismo criterio (solo hashes y conteos). Landscape en PDF: 9
-páginas, mismo conjunto de puntos (dif. máx. 0.000 pt); en la p8 el
-modular parte un trazo en dos (337 vs 336 trazos) por el clamp N1,
-mismo dibujo. SHA-256 de los
-originales comparados (2026-12-06, impresos también al inicio de cada
-corrida):
+Resultado: se verifica al correr la suite en cada entorno. Este README
+no fija un número de comprobaciones ni afirma PASA; el veredicto es la
+última línea que imprime la prueba (PASA o FALLA, con código de salida
+0 o 1). SHA-256 de los originales contra los que se comparó (2026-12-06,
+impresos también al inicio de cada corrida):
 
 ```
 md2gcode.py:        17fd7c985611af3366f33071c97cb15f1e7aa61e2151350fd71dddfd27c113f8
 run_realista.py:    f8407fc14f1f8a73948ce2626829eb301b7b3c9406aa30993660e2d8fccdf50c
 to_notebookCarta.py: 2c6388ece69872f75edc4ebd2e4516311afc4cad43c02951ccd4b3cc89e87e84
 ```
-
 ## Privacidad
 
 Tu letra es dato personal. En este paquete no hay letra real de nadie:
@@ -390,7 +432,6 @@ https://github.com/MuseByXerphy/md2gcode-glyphs (público).
 
 La fuente real nunca va a ningún repo: solo la sintética de pruebas
 (`pruebas/mi_letra_ejemplo.json`).
-
 ## Problemas habituales
 
 - `No encuentro 'mi_letra.json'`: cae a `sans` con aviso. Pon el JSON

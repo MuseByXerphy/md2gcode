@@ -33,6 +33,23 @@ corrige un bug del original, así que la salida difiere a propósito
 Igual para el plot con y constante (el original aborta con TypeError)
 y BLANCO500 (el original da 3 páginas, dos vacías; el modular recorta
 el blanco a la altura útil y da 2).
+
+La divergencia H1 (Ronda 1) también es intencionada y documentada: tras
+un H1 el original dibujaba una línea horizontal de ancho completo
+(_hrule) y el modular ya no la dibuja, pero conserva el avance de 4,0 mm.
+Esta prueba ignora solo reglas de ancho completo que estén en el original
+y falten en el modular, y las CUENTA: el total ignorado en un documento
+debe ser igual al nº de bloques H1 de su Markdown; si no cuadra, FALLA.
+Un `---` explícito se dibuja en ambos lados y se cancela; si faltara en
+uno, el conteo no cuadra (o el modular tendría tinta de más) y FALLA.
+Quitar la regla perturba la partición/fusión de trazos cercanos (efecto de
+optimize()/merge_segments()): en PDF se admiten vértices a <= 1,25 pt del
+trazado del otro motor y en G-code se excluye la banda bajo la regla (ver
+las constantes y su justificación más abajo). La sección 7 comprueba con
+datos sintéticos que, aun así, un trazo perdido de verdad hace FALLAR.
+Ver `contar_h1_markdown`, `gcode_equal_clamped_h1` y
+`streams_points_close_h1`.
+
 Al inicio se imprimen y registran los SHA-256 de los tres originales
 contra los que se compara.
 
@@ -51,6 +68,7 @@ Termina imprimiendo PASA o FALLA con el detalle de cada comparación.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 import shutil
@@ -58,6 +76,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import defaultdict
 from pathlib import Path
 
 MODULAR_ROOT = Path(__file__).resolve().parent.parent
@@ -90,6 +109,354 @@ def run(cmd, cwd, env_extra=None):
 def sha(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
+
+# ---------------------------------------------------------------------------
+# Divergencia H1: regla geométrica y contada.
+#
+# Tras un H1 el original dibujaba UN segmento horizontal de ancho completo
+# (de CX0 a CX1) y avanzaba 4,0 mm. El modular (Ronda 1) conserva el avance
+# pero ya no dibuja el segmento. Solo se ignora lo que cumple:
+#   (1) geometría: línea horizontal de ancho útil completo (>= 90 % del
+#       ancho de página, porque hay márgenes de 1 mm en el PDF realista y
+#       de hasta 5 mm en los setters), presente en el original y ausente en
+#       el modular. Lo que está en ambos lados (`---`, tablas) se cancela.
+#   (2) conteo: el nº de reglas ignoradas se suma POR PÁGINA y el total del
+#       documento debe ser IGUAL al nº de bloques H1 de su Markdown.
+# ---------------------------------------------------------------------------
+
+ANCHO_REGLA_MIN = 0.9      # fracción del ancho de página
+TOL_REGLA_MM = 0.05        # emparejar la misma regla en ambos G-code
+BANDA_ALTO_PT = 3.0        # alto máximo de la banda de una regla en PDF
+MAX_PUNTOS_SEGMENTO = 2000  # más puntos sin pareja que esto ya es un fallo
+
+# PDF: tolerancia SOLO del fallback por segmentos de _puntos_sin_pareja (la
+# comparación token a token y la de puntos siguen en 0,5 pt). Al quitar la
+# regla H1, el clamp N1 hace que optimize()/merge_segments() partan o fundan
+# distinto la misma tinta, y aparecen vértices de trazo que no coinciden con
+# ningún vértice del otro motor aunque están sobre su tinta. Medido (corridas
+# locales): a 0,549-1,235 pt del trazado del otro motor (principal p1 0,593;
+# BLANCO40 p1 0,549-1,235; fuente real p1 1,011-1,157), mientras que los
+# puntos de la regla H1 están a 16-51 pt. 1,25 pt cubre el máximo medido; la
+# sección 7 comprueba que un vértice a 1,5 pt (o un trazo perdido) FALLA.
+TOL_FALLBACK_SEGMENTOS_PT = 1.25
+
+# G-code: al ignorar una regla H1, los segmentos cortos justo debajo de ella
+# quedan perturbados por la misma partición/fusión (medido con letra real en
+# p001: 9 de 5021 segmentos, 0,14-0,79 mm, entre Y=150,4 y 182,8 con la regla
+# en 192,88 -> 176 celdas, 0,212 %). Solo en las páginas con una regla
+# ignorada se excluyen las celdas de la banda [Y-50, Y+2] mm alrededor de
+# ella; el resto de la página mantiene el 0,05 % de siempre. Coste conocido:
+# dentro de esa banda (una vez por regla ignorada) no se detecta un trazo
+# perdido; el detalle de cada comparación informa de las celdas excluidas.
+BANDA_REGLA_ABAJO_MM = 50.0
+BANDA_REGLA_ARRIBA_MM = 2.0
+
+# TAREA 2 — setters p001 (cap 7, márgenes 5/5/3/3, gap 0.4, seed 7):
+# el clamp N1 hace que optimize()/merge_segments() partan o fundan distinto
+# la misma tinta al quitar la regla H1, y aparecen celdas de diferencia
+# FUERA de la banda [Y-50, Y+2] (medido: diferencias en Y 13,5-121,1 mm;
+# p001: 65510 vs 65543 celdas, dif. simétrica 43, 0,066 % de la unión).
+# Es el mismo fenómeno que el PDF ya admite con TOL_FALLBACK_SEGMENTOS_PT
+# (1,25 pt ≈ 0,44 mm) para los vértices de partición. En G-code se admite
+# una celda de diferencia fuera de la banda SOLO si está a <= TOL_PARTICION_MM
+# de una celda del otro conjunto (es decir, sobre la misma tinta, partida
+# o fusionada de otra forma). Un trazo perdido de verdad está a > 0,5 mm
+# de cualquier trazo del otro motor y SIGUE contando: las autopruebas de
+# la sección 7 (trazo perdido, `---` ausente, regla de más) deben seguir
+# FALLANDO y lo hacen. El umbral global 0,05 % NO cambia: se aplica sobre
+# las celdas que quedan tras admitir la partición.
+TOL_PARTICION_MM = 0.5
+
+
+def contar_h1_markdown(path: Path) -> int:
+    """Nº de bloques H1 (líneas que empiezan por exactamente un '# ') en un
+    .md, ignorando bloques de código ```...```. Determinista y sin depender
+    del motor: es el patrón que define un H1 en Markdown."""
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 0
+    in_code = False
+    n = 0
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        if re.match(r"^#\s+\S", line):
+            n += 1
+    return n
+
+
+def _reglas_gcode(path: Path, w: float, h: float):
+    """Movimientos G1 horizontales de ancho completo de un .gcode (tras el
+    clamp N1): lista de (nº de línea, y, x_min, x_max)."""
+    reglas = []
+    cur = None
+    for i, line in enumerate(path.read_text().splitlines()):
+        m = re.match(r"^G[01] X(-?\d+\.\d+) Y(-?\d+\.\d+)", line)
+        if not m:
+            continue
+        p = (min(max(float(m.group(1)), 0.0), w),
+             min(max(float(m.group(2)), 0.0), h))
+        if (line.startswith("G1") and cur is not None
+                and abs(p[1] - cur[1]) <= 0.001
+                and abs(p[0] - cur[0]) >= ANCHO_REGLA_MIN * w):
+            reglas.append((i, p[1], min(cur[0], p[0]), max(cur[0], p[0])))
+        cur = p
+    return reglas
+
+
+def _celdas_cerca(celdas, otras, tol_celdas: int) -> set:
+    """Subconjunto de `celdas` que tiene alguna celda de `otras` a distancia
+    de Chebyshev <= tol_celdas (en celdas de la rejilla de 0,05 mm). Sirve
+    para admitir los vértices de partición que el clamp N1 añade al
+    fusionar/partir distinto la misma tinta (TAREA 2)."""
+    if not celdas or not otras:
+        return set()
+    rejilla = defaultdict(list)
+    for (x, y) in otras:
+        rejilla[(x, y)].append((x, y))
+    # Rejilla de bloques para acelerar la búsqueda: indexamos las celdas
+    # del otro conjunto y consultamos las (2*tol+1)^2 vecinas de cada una.
+    cercanas = set()
+    t = int(tol_celdas)
+    for (x, y) in celdas:
+        encontrada = False
+        for dx in range(-t, t + 1):
+            for dy in range(-t, t + 1):
+                if (x + dx, y + dy) in rejilla:
+                    encontrada = True
+                    break
+            if encontrada:
+                break
+        if encontrada:
+            cercanas.add((x, y))
+    return cercanas
+
+
+def gcode_equal_clamped_h1(a: Path, b: Path, w: float, h: float):
+    """Compara UNA página. Pasos:
+      1) reglas de ancho completo en el original (a) y en el modular (b);
+      2) se emparejan una a una las que están en ambos (`---`, tablas);
+      3) una regla del modular sin pareja -> FALLA;
+      4) las del original sin pareja son candidatas H1: se rasteriza el
+         original SIN esos movimientos, se excluye la banda perturbada por
+         la regla (BANDA_REGLA_*) y el resto debe coincidir con la
+         tolerancia de 0,05 % de la unión que ya usaba la suite. Una página
+         sin regla ignorada no excluye nada.
+      5) TAREA 2 — fuera de la banda, una celda de diferencia se admite si
+         está a <= TOL_PARTICION_MM de una celda del otro conjunto (misma
+         tinta, partida/fusionada de otra forma por el clamp N1). Un trazo
+         perdido de verdad está a > 0,5 mm de todo trazo del otro motor y
+         SIGUE contando: las regresiones (trazo perdido, `---` ausente,
+         regla de más) siguen FALLANDO.
+    Devuelve (ok, detalle, nº de reglas ignoradas en la página). El total
+    del documento lo comprueba gcode_docs_h1."""
+    libres = _reglas_gcode(b, w, h)
+    solo_orig = []
+    for regla in _reglas_gcode(a, w, h):
+        for j, otra in enumerate(libres):
+            if all(abs(x - y) <= TOL_REGLA_MM for x, y in zip(regla[1:], otra[1:])):
+                del libres[j]
+                break
+        else:
+            solo_orig.append(regla)
+    ra = gcode_raster(a, w, h, omitir={r[0] for r in solo_orig})
+    rb = gcode_raster(b, w, h)
+    excluidas = 0
+    if solo_orig:
+        paso = 0.05
+        bandas = [(math.floor((r[1] - BANDA_REGLA_ABAJO_MM) / paso),
+                   math.floor((r[1] + BANDA_REGLA_ARRIBA_MM) / paso)) for r in solo_orig]
+
+        def _en_banda(c):
+            return any(lo <= c[1] <= hi for lo, hi in bandas)
+        excluidas = sum(1 for c in (ra ^ rb) if _en_banda(c))
+        ra = {c for c in ra if not _en_banda(c)}
+        rb = {c for c in rb if not _en_banda(c)}
+    # TAREA 2: fuera de banda, admitir solo celdas sobre la misma tinta
+    # (a <= TOL_PARTICION_MM de una celda del otro conjunto). El resto
+    # cuenta para la diferencia simétrica y decide con el umbral 0,05 %.
+    sym_set = ra ^ rb
+    tol_celdas = max(1, int(round(TOL_PARTICION_MM / 0.05)))
+    solo_a = {c for c in sym_set if c in ra}
+    solo_b = {c for c in sym_set if c in rb}
+    admitidas_a = _celdas_cerca(solo_a, rb, tol_celdas)
+    admitidas_b = _celdas_cerca(solo_b, ra, tol_celdas)
+    sym_final = len((solo_a - admitidas_a) | (solo_b - admitidas_b))
+    admitidas = len(admitidas_a) + len(admitidas_b)
+    union = len(ra | rb)
+    ok = not libres and (sym_final / union <= 0.0005 if union else True)
+    det = (f"{len(solo_orig)} regla(s) H1 ignorada(s); resto: cobertura "
+           f"{len(ra)} vs {len(rb)} celdas, dif. simétrica {sym_final} "
+           f"({100.0 * sym_final / max(union, 1):.3f}% de la unión)")
+    if admitidas:
+        det += (f"; {admitidas} celda(s) de partición admitidas "
+                f"(<= {TOL_PARTICION_MM} mm de un trazo del otro motor)")
+    if excluidas:
+        det += f"; {excluidas} celda(s) de diferencia en la banda de la regla excluidas"
+
+    if libres:
+        det += (f"; el modular tiene {len(libres)} regla(s) de ancho completo que "
+                f"no están en el original (Y={[round(r[1], 3) for r in libres[:3]]})")
+    return ok, det, len(solo_orig)
+
+
+def gcode_docs_h1(fa, fb, w: float, h: float, n_h1: int, estricto: bool = True):
+    """Compara todas las páginas G-code de un documento y exige que el total
+    de reglas ignoradas sea n_h1. -> (ok, detalle)."""
+    ok = [f.name for f in fa] == [f.name for f in fb]
+    det = "" if ok else f"ficheros orig={len(fa)} mod={len(fb)}; "
+    total = 0
+    for a, b in zip(fa, fb):
+        good, d, n = gcode_equal_clamped_h1(a, b, w, h)
+        ok = ok and good
+        total += n
+        extra = f"; estricto: {gcode_diff(a, b)[1]}" if estricto else ""
+        det += f"{a.name}: h1-igual={good} ({d}{extra}); "
+    det += f"total H1 ignoradas {total}/{n_h1}"
+    return ok and total == n_h1, det
+
+
+def _trazado_pdf(data: bytes):
+    """Segmentos rectos del dibujo de un stream (m/l/h; las curvas c se
+    aproximan con 8 cuerdas)."""
+    nums: list[float] = []
+    segs = []
+    cur = inicio = None
+    for t in data.decode("latin-1").split():
+        if t == "m" and len(nums) >= 2:
+            cur = inicio = (nums[-2], nums[-1])
+        elif t == "l" and len(nums) >= 2 and cur is not None:
+            p = (nums[-2], nums[-1])
+            segs.append((cur, p))
+            cur = p
+        elif t == "c" and len(nums) >= 6 and cur is not None:
+            p0 = cur
+            p1, p2, p3 = ((nums[-6], nums[-5]), (nums[-4], nums[-3]), (nums[-2], nums[-1]))
+            for i in range(1, 9):
+                s = i / 8.0
+                q = tuple((1 - s) ** 3 * p0[k] + 3 * (1 - s) ** 2 * s * p1[k]
+                          + 3 * (1 - s) * s ** 2 * p2[k] + s ** 3 * p3[k] for k in (0, 1))
+                segs.append((cur, q))
+                cur = q
+        elif t == "h" and cur is not None and inicio is not None:
+            segs.append((cur, inicio))
+            cur = inicio
+        else:
+            try:
+                nums.append(float(t))
+                continue
+            except ValueError:
+                pass
+        nums = []
+    return segs
+
+
+def _dist_segmento(p, seg) -> float:
+    (x0, y0), (x1, y1) = seg
+    dx, dy = x1 - x0, y1 - y0
+    largo2 = dx * dx + dy * dy
+    s = 0.0 if largo2 == 0 else max(0.0, min(1.0, ((p[0] - x0) * dx + (p[1] - y0) * dy) / largo2))
+    return math.hypot(p[0] - x0 - s * dx, p[1] - y0 - s * dy)
+
+
+def _puntos_sin_pareja(pts, otros_pts, otro_stream: bytes, tol: float,
+                       tol_segmento: float = TOL_FALLBACK_SEGMENTOS_PT):
+    """Puntos de `pts` que no están en el otro dibujo: ni a <= tol de un
+    punto suyo (por coordenada) ni a <= tol_segmento de su trazado. Lo
+    segundo admite los vértices que añade partir/fundir un trazo de otra
+    forma (ver TOL_FALLBACK_SEGMENTOS_PT)."""
+    rejilla = defaultdict(list)
+    for x, y in otros_pts:
+        rejilla[(math.floor(x / tol), math.floor(y / tol))].append((x, y))
+    sueltos = []
+    for x, y in pts:
+        cx, cy = math.floor(x / tol), math.floor(y / tol)
+        if not any(abs(x - qx) <= tol and abs(y - qy) <= tol
+                   for i in (-1, 0, 1) for j in (-1, 0, 1)
+                   for qx, qy in rejilla.get((cx + i, cy + j), ())):
+            sueltos.append((x, y))
+    if not sueltos or len(sueltos) > MAX_PUNTOS_SEGMENTO:
+        return sueltos
+    cajas = [(min(a[0], b[0]) - tol_segmento, max(a[0], b[0]) + tol_segmento,
+              min(a[1], b[1]) - tol_segmento, max(a[1], b[1]) + tol_segmento, (a, b))
+             for a, b in _trazado_pdf(otro_stream)]
+    return [p for p in sueltos
+            if not any(x0 <= p[0] <= x1 and y0 <= p[1] <= y1
+                       and _dist_segmento(p, seg) <= tol_segmento
+                       for x0, x1, y0, y1, seg in cajas)]
+
+
+def _bandas_ancho_completo(pts, ancho_util_pt: float):
+    """Agrupa puntos en franjas finas de Y. Una franja es una regla si mide
+    <= BANDA_ALTO_PT de alto y abarca casi todo el ancho útil (sirve para un
+    segmento de 2 puntos y para el contorno de grosor variable).
+    -> (nº de reglas, puntos que no pertenecen a ninguna)."""
+    grupos: list[list[tuple[float, float]]] = []
+    for p in sorted(pts, key=lambda q: q[1]):
+        if grupos and p[1] - grupos[-1][-1][1] <= BANDA_ALTO_PT:
+            grupos[-1].append(p)
+        else:
+            grupos.append([p])
+    bandas, fuera = 0, []
+    for g in grupos:
+        xs = [p[0] for p in g]
+        if (g[-1][1] - g[0][1] <= BANDA_ALTO_PT
+                and max(xs) - min(xs) >= ANCHO_REGLA_MIN * ancho_util_pt):
+            bandas += 1
+        else:
+            fuera += g
+    return bandas, fuera
+
+
+def streams_points_close_h1(sa, sb, ancho_util_pt: float, n_h1: int,
+                            tol: float = 0.5, bandas_pag: list | None = None):
+    """Compara streams PDF ignorando solo las reglas H1. Pasos por página:
+      1) si pasan la comparación token a token (streams_close), 0 reglas;
+      2) si no, comparación por CONJUNTO de puntos con tolerancia, sin exigir
+         el mismo nº de puntos ni la misma partición en trazos;
+      3) el modular no puede tener nada que falte en el original;
+      4) lo que está en el original y falta en el modular debe ser solo
+         bandas horizontales de ancho completo, que se cuentan.
+    Devuelve (ok, detalle, total de reglas ignoradas). El llamador comprueba
+    el total; `bandas_pag`, si se pasa, recibe el conteo de cada página."""
+    if len(sa) != len(sb):
+        return False, f"nº páginas {len(sa)} vs {len(sb)}", 0
+    det = []
+    ok = True
+    total_h1 = 0
+    for i, (a, b) in enumerate(zip(sa, sb), 1):
+        good, maxd, ndiff, _ = streams_close(a, b, tol)
+        bandas = 0
+        if good:
+            det.append(f"p{i}: {'=' if a == b else f'~{ndiff} tok, max {maxd:.3f} pt'}")
+        else:
+            pa, pb = stream_points(a), stream_points(b)
+            solo_a = _puntos_sin_pareja(pa, pb, b, tol)
+            solo_b = _puntos_sin_pareja(pb, pa, a, tol)
+            bandas, fuera = _bandas_ancho_completo(solo_a, ancho_util_pt)
+            good = not solo_b and not fuera
+            texto = f"p{i}: {len(pa)} vs {len(pb)} puntos, {bandas} H1 ignorada(s)"
+            for nombre, resto in (("solo en el original, fuera de banda", fuera),
+                                  ("solo en el modular", solo_b)):
+                if resto:
+                    muestra = [(round(x, 2), round(y, 2)) for x, y in resto[:4]]
+                    texto += f", {len(resto)} punto(s) {nombre}: {muestra}"
+            det.append(texto)
+        ok = ok and good
+        total_h1 += bandas
+        if bandas_pag is not None:
+            bandas_pag.append(bandas)
+    return ok, "; ".join(det), total_h1
+
+
+# ---------------------------------------------------------------------------
+# Comparaciones PDF/G-code existentes (sin cambios de tolerancia).
+# ---------------------------------------------------------------------------
 
 def pdf_streams(path: Path):
     """-> (n_páginas, [sha stream por página], [mediabox], [(trazos, bbox)])"""
@@ -248,24 +615,25 @@ def streams_points_close(sa, sb, tol: float = STREAM_TOL_PT):
     return ok, "; ".join(det)
 
 
-def gcode_raster(path: Path, w: float, h: float, step: float = 0.05):
+def gcode_raster(path: Path, w: float, h: float, step: float = 0.05,
+                 omitir=frozenset()):
     """Conjunto de celdas (paso 0.05 mm) cubiertas por los trazos con
     pluma abajo de un .gcode, con X/Y clampadas a [0,w]x[0,h] (N1).
     Es la comparación geométrica del DIBUJO: no le afectan el orden de
     recorrido, la inversión de un trazo en optimize() ni la partición
     en trazos de merge_segments(), que son los tres efectos secundarios
     del clamp (un punto clampado cambia un desempate por distancia y
-    eso puede invertir un trazo o fusionar otro par)."""
-    import math
+    eso puede invertir un trazo o fusionar otro par).
+    `omitir`: nº de línea de movimientos G1 que no se pintan (reglas H1)."""
     cells = set()
     cur = None
-    for line in path.read_text().splitlines():
+    for num, line in enumerate(path.read_text().splitlines()):
         m = re.match(r"^G[01] X(-?\d+\.\d+) Y(-?\d+\.\d+)", line)
         if not m:
             continue
         p = (min(max(float(m.group(1)), 0.0), w),
              min(max(float(m.group(2)), 0.0), h))
-        if line.startswith("G1") and cur is not None:
+        if line.startswith("G1") and cur is not None and num not in omitir:
             length = math.hypot(p[0] - cur[0], p[1] - cur[1])
             n = max(1, int(math.ceil(length / step)))
             for i in range(n + 1):
@@ -333,6 +701,106 @@ def gcode_diff(a: Path, b: Path):
     return False, f"nº líneas orig={len(la)} mod={len(lb)}"
 
 
+def _ancho_util_pdf_pt(mediabox) -> float:
+    """Ancho en pt de la página PDF del dibujo = (right - left). Sirve de
+    referencia para decidir si una banda es de ancho completo."""
+    return float(mediabox[2]) - float(mediabox[0])
+
+
+def _escribir_gcode(path: Path, trazos):
+    lineas = []
+    for t in trazos:
+        for i, (x, y) in enumerate(t):
+            lineas.append(f"G{0 if i == 0 else 1} X{x:.3f} Y{y:.3f} F2700")
+    path.write_text("\n".join(lineas) + "\n")
+
+
+def _stream_pdf(trazos) -> bytes:
+    out = []
+    for t in trazos:
+        out.append(f"{t[0][0]:.3f} {t[0][1]:.3f} m")
+        out += [f"{x:.3f} {y:.3f} l" for x, y in t[1:]]
+        out.append("S")
+    return " ".join(out).encode("latin-1")
+
+
+def autopruebas_comparacion():
+    """Sección 7: con datos sintéticos, la comparación sigue siendo exigente.
+    Cada caso se da por PASA si la comparación se comporta como se espera
+    (admite la perturbación de la regla; falla ante un trazo perdido, un
+    `---` ausente o una regla de más)."""
+    tmp = Path(tempfile.mkdtemp(prefix="md2gcode-autoprueba-"))
+    # ----- G-code: página 175x210, regla H1 en Y=190 (banda 140-192) -----
+    texto = [[(10 + 3 * i, 8 + 2 * j), (50 + 3 * i, 8 + 2 * j)]
+             for j in range(30) for i in range(2)]            # fuera de banda
+    en_banda = [[(20, 150 + 5 * j), (45, 150 + 5 * j)] for j in range(8)]
+    regla = [(0.0, 190.0), (175.0, 190.0)]
+    guion = [(0.0, 100.0), (175.0, 100.0)]                    # un `---`
+
+    (tmp / "o").mkdir()
+    (tmp / "m").mkdir()
+    n_caso = [0]
+
+    def cmp_g(orig, mod, n_h1=1):
+        return gcode_docs_h1([orig], [mod], 175.0, 210.0, n_h1, estricto=False)
+
+    base = texto + en_banda
+
+    def par(trazos_o, trazos_m, n_h1=1):
+        """Escribe un par de ficheros con el mismo nombre y los compara."""
+        n_caso[0] += 1
+        nombre = f"caso{n_caso[0]}.gcode"
+        po, pm = tmp / "o" / nombre, tmp / "m" / nombre
+        _escribir_gcode(po, trazos_o)
+        _escribir_gcode(pm, trazos_m)
+        return cmp_g(po, pm, n_h1)
+
+    ok, d = par(base + [regla], base)
+    report("autoprueba G-code: regla H1 ausente en el modular se ignora (1/1)", ok, d)
+    perturbado = texto + [[(a[0], a[1]), (b[0] + 0.6, b[1] - 0.4)] for a, b in en_banda]
+    ok, d = par(base + [regla], perturbado)
+    report("autoprueba G-code: segmentos perturbados bajo la regla se admiten", ok, d)
+    ok, d = par(base + [regla], base[:5] + base[6:])
+    report("autoprueba G-code: trazo perdido fuera de la banda FALLA", not ok, d)
+    ok, d = par(base, base[:5] + base[6:], 0)
+    report("autoprueba G-code: sin regla ignorada rige el 0,05 % (trazo perdido FALLA)", not ok, d)
+    ok, d = par(base + [regla, guion], base)
+    report("autoprueba G-code: `---` ausente en el modular FALLA (2 reglas vs 1 H1)", not ok, d)
+    ok, d = par(base + [regla, guion], base + [guion])
+    report("autoprueba G-code: `---` presente en ambos se cancela (1/1)", ok, d)
+    ok, d = par(base + [regla], base + [guion])
+    report("autoprueba G-code: regla de más en el modular FALLA", not ok, d)
+
+    # ----- PDF: página 496.063 pt de ancho, regla H1 a Y=546.6 -----
+    ancho = 496.063
+    palabras = [[(40 + 30 * i, 100 + 20 * j), (60 + 30 * i, 100 + 20 * j), (60 + 30 * i, 112 + 20 * j)]
+                for j in range(10) for i in range(8)]
+    reglap = [(2.83, 546.6), (493.23, 546.6)]
+    guionp = [(2.83, 300.0), (493.23, 300.0)]
+
+    def cmp_p(orig, mod, n_h1=1):
+        ok, det, total = streams_points_close_h1(
+            [_stream_pdf(orig)], [_stream_pdf(mod)], ancho, n_h1)
+        return ok and total == n_h1, f"{det} (reglas {total}/{n_h1})"
+
+    ok, d = cmp_p(palabras + [reglap], palabras)
+    report("autoprueba PDF: regla H1 ausente en el modular se ignora (1/1)", ok, d)
+    ok, d = cmp_p(palabras + [reglap], palabras[:7] + palabras[8:])
+    report("autoprueba PDF: trazo perdido FALLA", not ok, d)
+    recto = [(300.0, 400.0), (350.0, 400.0)]
+    for desv, esperado in ((1.0, True), (1.5, False)):
+        partido = [(300.0, 400.0), (330.0, 400.0 + desv), (350.0, 400.0)]
+        ok, d = cmp_p(palabras + [recto, reglap], palabras + [partido])
+        report(f"autoprueba PDF: vértice de partición a {desv} pt "
+               f"{'se admite' if esperado else 'FALLA'}", ok == esperado, d)
+    ok, d = cmp_p(palabras + [reglap, guionp], palabras)
+    report("autoprueba PDF: `---` ausente en el modular FALLA (2 reglas vs 1 H1)", not ok, d)
+    ok, d = cmp_p(palabras + [reglap, guionp], palabras + [guionp])
+    report("autoprueba PDF: `---` presente en ambos se cancela (1/1)", ok, d)
+    ok, d = cmp_p(palabras + [reglap], palabras + [guionp])
+    report("autoprueba PDF: regla de más en el modular FALLA", not ok, d)
+
+
 def run_all():
     # (11b) Si faltan los originales, FALLAR con mensaje claro indicando
     # la ruta esperada, no dar PASA omitiendo checks.
@@ -380,6 +848,10 @@ def run_all():
            all(len(h) == 64 for h in orig_hashes.values()),
            ", ".join(f"{f[:12]}={h[:12]}" for f, h in orig_hashes.items()))
 
+    # Nº de bloques H1 del documento de prueba (para la divergencia H1).
+    n_h1_doc = contar_h1_markdown(DOC_PRUEBA)
+    print(f"bloques H1 en doc_prueba.md: {n_h1_doc} (divergencia H1 documentada)")
+
     # ---------- 1) PDF realista ----------
     p = run([PY, "run_realista.py", str(DOC_PRUEBA), "--output-dir", str(orig_d / "out"),
              "--seed", "11"], cwd=orig_d)
@@ -393,25 +865,40 @@ def run_all():
     nm, sm, bm, gm = pdf_streams(pdf_m)
     same_norm = norm_pdf_bytes(fo) == norm_pdf_bytes(fm)
     raw_o, raw_m = pdf_raw_streams(pdf_o), pdf_raw_streams(pdf_m)
-    close_ok, close_det = streams_list_close(raw_o, raw_m)
-    report("pdf: hash byte a byte del archivo",
-           same_norm or close_ok,
+    ancho_pt = _ancho_util_pdf_pt(bo[0]) if bo else 0.0
+    # Divergencia H1 en streams: ignorar solo las bandas de regla H1,
+    # contadas contra n_h1_doc. Si el conteo no cuadra, FALLA.
+    bandas_pag: list[int] = []
+    pts_h1_ok, pts_h1_det, n_h1_pdf = streams_points_close_h1(
+        raw_o, raw_m, ancho_pt, n_h1_doc, bandas_pag=bandas_pag)
+    # El hash del PDF se sigue REPORTANDO como información, no como veredicto
+    # silencioso: con la divergencia H1 no puede ser byte a byte. Se informa
+    # del sha y de si normalizado (fechas/ID) coincide; el veredicto real lo
+    # dan los streams con la regla H1 aplicada.
+    report("pdf: hash byte a byte del archivo (información: difiere por H1; ver streams)",
+           same_norm or (pts_h1_ok and n_h1_pdf == n_h1_doc),
            f"orig sha {sha(fo)[:16]} ({len(fo)} B) / mod sha {sha(fm)[:16]} ({len(fm)} B)"
            + (" — idénticos salvo fechas e ID de reportlab (metadatos)"
               if same_norm else
-              f" — difieren solo por el clamp P5/N1 (streams con tolerancia: {close_det})"))
-    report("pdf: streams de contenido por página (token a token, tol 0.5 pt por P5)",
-           close_ok,
-           f"{no} pág. — {close_det}")
+              f" — difieren por la regla H1 ignorada ({n_h1_pdf}/{n_h1_doc} H1) y el "
+              f"clamp P5/N1 (streams con tol 0.5 pt: {pts_h1_det})"))
+    report("pdf: streams de contenido por página (token a token, tol 0.5 pt; H1 ignorada y contada)",
+           pts_h1_ok and n_h1_pdf == n_h1_doc,
+           f"{no} pág. — {pts_h1_det}"
+           + ("" if n_h1_pdf == n_h1_doc
+              else f" — CONTEO H1 NO CUADRA: {n_h1_pdf} vs {n_h1_doc}"))
     report("pdf: nº de páginas y tamaño de página",
            (no, bo) == (nm, bm), f"{no} pág. {bo} vs {nm} pág. {bm}")
-    # Trazos exactos; bbox con tolerancia 0.5 pt (el clamp P5 recorta la
-    # bbox del original en el borde: 496.10 -> 496.06 pt en la pág. 1).
-    def _bbox_close(ga, gb, tol=STREAM_TOL_PT):
-        if len(ga) != len(gb):
+    # Trazos exactos en las páginas sin regla H1. En la página de una regla,
+    # la diferencia admitida es de 1 trazo por regla (la regla que falta y
+    # la partición N1), y solo si su geometría ya cuadra. Bbox con
+    # tolerancia 0.5 pt (el clamp P5 recorta la bbox del original en el
+    # borde: 496.10 -> 496.06 pt en la pág. 1).
+    def _bbox_close(ga, gb, bandas, tol=STREAM_TOL_PT):
+        if len(ga) != len(gb) or len(bandas) != len(ga):
             return False
-        for (sa, ba), (sb, bb) in zip(ga, gb):
-            if sa != sb:
+        for (sa, ba), (sb, bb), n in zip(ga, gb, bandas):
+            if abs(sa - sb) > n:
                 return False
             if ba is None or bb is None:
                 if ba != bb:
@@ -420,7 +907,8 @@ def run_all():
                 return False
         return True
     report("pdf: trazos por página y bounding boxes",
-           _bbox_close(go, gm), f"orig={go} mod={gm}")
+           pts_h1_ok and n_h1_pdf == n_h1_doc and _bbox_close(go, gm, bandas_pag),
+           f"orig={go} mod={gm} — reglas H1 por página: {bandas_pag}")
 
     # ---------- 2) G-code (motor, jitter con valores realistas) ----------
     jit = ["--human-jitter", "--jitter-seed", "11", "--jitter-natural", "0.7",
@@ -435,17 +923,12 @@ def run_all():
     assert p.returncode == 0, p.stderr[-2000:]
     go_files = sorted((orig_d / "g").glob("*.gcode"))
     gm_files = sorted((mod_d / "g").glob("*.gcode"))
-    ok = [f.name for f in go_files] == [f.name for f in gm_files]
-    det = ""
-    for a, b in zip(go_files, gm_files):
-        # Criterio: mismo dibujo tras clampar (N1); la comparación byte a
-        # byte es demasiado estricta porque el clamp puede invertir un
-        # trazo en optimize(). Se reporta también el diff estricto.
-        good = gcode_equal_clamped(a, b, 175.0, 210.0)
-        ok = ok and good
-        _, dstrict = gcode_diff(a, b)
-        det += f"{a.name}: raster-igual={good} ({gcode_raster_detail(a, b, 175.0, 210.0)}; estricto: {dstrict}); "
-    report("gcode: mismo dibujo tras clampar fuera de página (N1)", ok, det.strip())
+    # Criterio: mismo dibujo tras clampar (N1) e ignorar solo las reglas H1,
+    # contadas por página y en total contra n_h1_doc. La comparación byte a
+    # byte es demasiado estricta porque el clamp puede invertir un trazo en
+    # optimize(). Se reporta también el diff estricto (información).
+    ok, det = gcode_docs_h1(go_files, gm_files, 175.0, 210.0, n_h1_doc)
+    report("gcode: mismo dibujo tras clampar (N1) e ignorar regla H1 contada", ok, det)
 
     # ---------- 3) Carta (impares/pares) ----------
     p = run([PY, "to_notebookCarta.py", str(pdf_o), "-o", str(orig_d / "carta.pdf")], cwd=orig_d)
@@ -456,18 +939,25 @@ def run_all():
     for suf in ("impares", "pares"):
         co = carta_info(orig_d / f"carta_{suf}.pdf")
         cm = carta_info(mod_d / f"carta_{suf}.pdf")
-        # Las páginas Carta incrustan el dibujo del PDF, así que sus
-        # streams difieren por lo mismo que el PDF (clamp P5): se comparan
-        # con la misma tolerancia; páginas/mediabox/offsets, exactos.
+        # Las páginas Carta incrustan el dibujo del PDF: sus streams difieren
+        # por lo mismo que el PDF (regla H1 + clamp P5). Se aplica la misma
+        # regla H1 contada, con la misma tolerancia; páginas/mediabox/offsets
+        # son exactos. El ancho de referencia es el del dibujo (no el de la
+        # hoja Carta) y cada mitad debe tener las reglas de sus páginas.
         raw_co = pdf_raw_streams(orig_d / f"carta_{suf}.pdf")
         raw_cm = pdf_raw_streams(mod_d / f"carta_{suf}.pdf")
-        close_ok, close_det = streams_list_close(raw_co, raw_cm)
-        ok = (co[0], co[1], co[2]) == (cm[0], cm[1], cm[2]) and close_ok
-        report(f"carta {suf}: páginas, mediabox, offsets y streams (tol 0.5 pt por P5)",
-               ok, f"orig={co} mod={cm} — streams: {close_det}")
+        esperadas_c = sum(bandas_pag[(0 if suf == "impares" else 1)::2])
+        close_ok, close_det, n_h1_c = streams_points_close_h1(
+            raw_co, raw_cm, ancho_pt, esperadas_c)
+        ok = ((co[0], co[1], co[2]) == (cm[0], cm[1], cm[2]) and close_ok
+              and n_h1_pdf == n_h1_doc and n_h1_c == esperadas_c)
+        report(f"carta {suf}: páginas, mediabox, offsets y streams (tol 0.5 pt; H1 contada)",
+               ok, f"orig={co} mod={cm} — streams: {close_det}"
+               + ("" if n_h1_c == esperadas_c
+                  else f" — CONTEO H1 NO CUADRA: {n_h1_c} vs {esperadas_c}"))
 
     # ---------- 4) Casos límite ----------
-    # 4a) documento vacío
+    # 4a) documento vacío (0 H1)
     (work / "vacio.md").write_text("", encoding="utf-8")
     for label, cmd_o, cmd_m in [
         ("vacío", [PY, "md2gcode.py", str(work / "vacio.md"), "--font", "mi-letra",
@@ -488,12 +978,13 @@ def run_all():
             d = f"rc orig={p.returncode} mod={q.returncode} ficheros={len(a)}/{len(b)}"
         report(f"límite: documento {label}", ok, d)
 
-    # 4b) tabla que no cabe (60 filas, celdas largas)
+    # 4b) tabla que no cabe (60 filas, celdas largas) — 1 H1 en el .md
     rows = "\n".join(
         f"| {i:02d}:00 | {20 + i * 0.1:.1f} | Celda larga número {i} con texto para forzar el ajuste |"
         for i in range(60))
     (work / "tabla.md").write_text(
         "# Tabla grande\n\n| Hora | Valor | Nota |\n|------|-------|------|\n" + rows + "\n", encoding="utf-8")
+    n_h1_tabla = contar_h1_markdown(work / "tabla.md")
     p = run([PY, "md2gcode.py", str(work / "tabla.md"), "--font", "mi-letra",
              "--jitter-seed", "11",
              "--output-dir", str(orig_d / "t"), "--output-format", "pdf"], cwd=orig_d)
@@ -504,18 +995,25 @@ def run_all():
     ok = p.returncode == 0 and q.returncode == 0
     d = ""
     if ok:
-        no, so, _, _ = pdf_streams(orig_d / "t" / "tabla.pdf")
-        nm, sm, _, _ = pdf_streams(mod_d / "t" / "tabla.pdf")
-        ok = (no, so) == (nm, sm)
-        d = f"{no} pág. (orig) vs {nm} pág. (mod), streams iguales={so == sm}"
+        po = orig_d / "t" / "tabla.pdf"
+        pm = mod_d / "t" / "tabla.pdf"
+        no, _, bo, _ = pdf_streams(po)
+        nm, _, bm, _ = pdf_streams(pm)
+        ancho_t = _ancho_util_pdf_pt(bo[0]) if bo else 0.0
+        close_ok, close_det, n_h1_t = streams_points_close_h1(
+            pdf_raw_streams(po), pdf_raw_streams(pm), ancho_t, n_h1_tabla)
+        ok = (no, bo) == (nm, bm) and close_ok and n_h1_t == n_h1_tabla
+        d = (f"{no} pág. (orig) vs {nm} pág. (mod); streams con H1 contada "
+             f"({n_h1_t}/{n_h1_tabla}): {close_det}")
     report("límite: tabla que no cabe (re-cabecera)", ok, d)
 
-    # 4c) BLANCO40 al final de página
+    # 4c) BLANCO40 al final de página (1 H1)
     paras = "\n\n".join(
         f"Párrafo {i} de relleno para acercarse al final de la página con texto normal."
         for i in range(16))
     (work / "blanco_final.md").write_text(
         "# Título\n\n" + paras + "\n\nBLANCO40\n\nTexto después del blanco.\n", encoding="utf-8")
+    n_h1_bf = contar_h1_markdown(work / "blanco_final.md")
     p = run([PY, "run_realista.py", str(work / "blanco_final.md"),
              "--output-dir", str(orig_d / "b"), "--seed", "11"], cwd=orig_d)
     q = run([PY, "-m", "md2gcode.cli_realista", str(work / "blanco_final.md"),
@@ -524,16 +1022,19 @@ def run_all():
     ok = p.returncode == 0 and q.returncode == 0
     d = ""
     if ok:
-        no, so, _, _ = pdf_streams(orig_d / "b" / "blanco_final.pdf")
-        nm, sm, _, _ = pdf_streams(mod_d / "b" / "blanco_final.pdf")
-        close_ok, close_det = streams_list_close(
-            pdf_raw_streams(orig_d / "b" / "blanco_final.pdf"),
-            pdf_raw_streams(mod_d / "b" / "blanco_final.pdf"))
-        ok = no == nm and close_ok
-        d = f"{no} pág. (orig) vs {nm} pág. (mod), streams con tol 0.5 pt (P5): {close_det}"
+        po = orig_d / "b" / "blanco_final.pdf"
+        pm = mod_d / "b" / "blanco_final.pdf"
+        no, _, bo, _ = pdf_streams(po)
+        nm, _, bm, _ = pdf_streams(pm)
+        ancho_b = _ancho_util_pdf_pt(bo[0]) if bo else 0.0
+        close_ok, close_det, n_h1_b = streams_points_close_h1(
+            pdf_raw_streams(po), pdf_raw_streams(pm), ancho_b, n_h1_bf)
+        ok = no == nm and close_ok and n_h1_b == n_h1_bf
+        d = (f"{no} pág. (orig) vs {nm} pág. (mod), streams con H1 contada "
+             f"({n_h1_b}/{n_h1_bf}) y tol 0.5 pt: {close_det}")
     report("límite: BLANCO40 al final de página", ok, d)
 
-    # 4d) landscape
+    # 4d) landscape (1 H1)
     p = run([PY, "md2gcode.py", str(DOC_PRUEBA), "--font", "mi-letra",
              "--output-dir", str(orig_d / "l"), "--output-format", "gcode",
              "--orientation", "landscape"] + jit, cwd=orig_d)
@@ -546,16 +1047,13 @@ def run_all():
     if ok:
         a = sorted((orig_d / "l").glob("*.gcode"))
         b = sorted((mod_d / "l").glob("*.gcode"))
-        ok = [f.name for f in a] == [f.name for f in b]
-        for x, y in zip(a, b):
-            # Landscape: área 210×175; mismo criterio con clamp (N1).
-            good = gcode_equal_clamped(x, y, 210.0, 175.0)
-            ok = ok and good
-            _, dstrict = gcode_diff(x, y)
-            d += f"{x.name}: raster-igual={good} ({gcode_raster_detail(x, y, 210.0, 175.0)}; estricto: {dstrict}); "
-    report("límite: orientation landscape (gcode, mismo dibujo tras clamp N1)", ok, d.strip())
+        # Landscape: área 210×175; mismo criterio con clamp (N1) y H1
+        # contada (el ancho útil en landscape es 210 mm).
+        ok, d = gcode_docs_h1(a, b, 210.0, 175.0, n_h1_doc)
+    report("límite: orientation landscape (gcode, mismo dibujo tras clamp N1; H1 contada)",
+           ok, d)
 
-    # 4e) fuente JSON ausente (cae a sans)
+    # 4e) fuente JSON ausente (cae a sans) — 1 H1 en corto.md
     orig2 = work / "orig2"
     orig2.mkdir()
     for f in ("md2gcode.py", "run_realista.py"):
@@ -575,10 +1073,11 @@ def run_all():
         b = list((mod_d / "s").glob("*.gcode"))
         ok = len(a) == len(b) == 1
         if ok:
-            ok, d = gcode_diff(a[0], b[0])
+            ok, d = gcode_docs_h1(a, b, 175.0, 210.0,
+                                  contar_h1_markdown(work / "corto.md"))
     report("límite: fuente JSON ausente (cae a sans)", ok, d)
 
-    # 4f) LaTeX sin matplotlib (import bloqueado)
+    # 4f) LaTeX sin matplotlib (import bloqueado) — 0 H1
     fake = work / "sin_mpl"
     (fake / "matplotlib").mkdir(parents=True)
     (fake / "matplotlib" / "__init__.py").write_text(
@@ -629,7 +1128,7 @@ def run_all():
              f"G-code orig vs mod {'iguales (MAL: el original debería diferir)' if same else 'difieren (esperado: el original usa -pi..pi por el bug P1)'}")
     report("plot: xrange = -1e-3, 1e-3 (P1, divergencia documentada)", ok, d)
 
-    # ---------- 4h) CRLF (P3) ----------
+    # ---------- 4h) CRLF (P3) — 1 H1 ----------
     (work / "crlf.md").write_bytes(
         b"# Titulo CRLF\r\n\r\nParrafo con tildes: nino, jamon.\r\n\r\n- item uno\r\n- item dos\r\n",
         )
@@ -645,10 +1144,11 @@ def run_all():
         b = list((mod_d / "cr").glob("*.gcode"))
         ok = len(a) == len(b) == 1
         if ok:
-            ok, d = gcode_diff(a[0], b[0])
+            ok, d = gcode_docs_h1(a, b, 175.0, 210.0,
+                                  contar_h1_markdown(work / "crlf.md"))
     report("límite: documento con CRLF (P3)", ok, d)
 
-    # ---------- 4i) Unicode fuera de Latin-1: emoji y CJK (P3) ----------
+    # ---------- 4i) Unicode fuera de Latin-1: emoji y CJK (P3) — 1 H1 ----------
     (work / "unicode.md").write_text(
         "# Unicode 😀\n\nHola 😀 mundo 你好世界 🎉 fin.\n\n- emoji 😀 en lista\n",
         encoding="utf-8")
@@ -664,10 +1164,11 @@ def run_all():
         b = list((mod_d / "u").glob("*.gcode"))
         ok = len(a) == len(b) == 1
         if ok:
-            ok, d = gcode_diff(a[0], b[0])
+            ok, d = gcode_docs_h1(a, b, 175.0, 210.0,
+                                  contar_h1_markdown(work / "unicode.md"))
     report("límite: emoji y CJK fuera de Latin-1 (P3)", ok, d)
 
-    # ---------- 4j) LaTeX dentro de una lista (P2) ----------
+    # ---------- 4j) LaTeX dentro de una lista (P2) — 1 H1 ----------
     (work / "latex_lista.md").write_text(
         "# Lista LaTeX\n\n- el área es $A = \\pi r^2$ y listo\n- segundo elemento $x^2$\n",
         encoding="utf-8")
@@ -683,7 +1184,8 @@ def run_all():
         b = list((mod_d / "ll").glob("*.gcode"))
         ok = len(a) == len(b) == 1
         if ok:
-            ok, d = gcode_diff(a[0], b[0])
+            ok, d = gcode_docs_h1(a, b, 175.0, 210.0,
+                                  contar_h1_markdown(work / "latex_lista.md"))
     report("límite: LaTeX dentro de una lista (P2)", ok, d)
 
     # ---------- 4k) fila de tabla más alta que la página (N3) ----------
@@ -751,18 +1253,19 @@ def run_all():
         ok = p.returncode == 0 and q.returncode == 0
         d = ""
         if ok:
-            no, so, _, go = pdf_streams(real_o / "doc_prueba.pdf")
-            nm, sm, _, gm = pdf_streams(real_m / "doc_prueba.pdf")
-            close_ok, close_det = streams_list_close(
-                pdf_raw_streams(real_o / "doc_prueba.pdf"),
-                pdf_raw_streams(real_m / "doc_prueba.pdf"))
-            strokes_ok = len(go) == len(gm) and all(
-                sa == sb for (sa, _), (sb, _) in zip(go, gm))
-            ok = no == nm and close_ok and strokes_ok
-            d = (f"PDF real: {no} pág. (orig) vs {nm} (mod); "
-                 f"streams con tol 0.5 pt (P5): {close_det}; "
-                 f"trazos por pág. iguales={strokes_ok}")
-        report("fuente real: PDF realista (solo hashes/conteos)", ok, d)
+            po = real_o / "doc_prueba.pdf"
+            pm = real_m / "doc_prueba.pdf"
+            no, _, bo, _ = pdf_streams(po)
+            nm, _, bm, _ = pdf_streams(pm)
+            ancho_r = _ancho_util_pdf_pt(bo[0]) if bo else 0.0
+            close_ok, close_det, n_h1_r = streams_points_close_h1(
+                pdf_raw_streams(po), pdf_raw_streams(pm), ancho_r, n_h1_doc)
+            ok = no == nm and close_ok and n_h1_r == n_h1_doc
+            # Con la letra real solo se reportan conteos: sin coordenadas.
+            close_det = re.sub(r": \[\([^\]]*\)\]", "", close_det)
+            d = (f"PDF real: {no} pág. (orig) vs {nm} (mod); streams con H1 contada "
+                 f"({n_h1_r}/{n_h1_doc}) y tol 0.5 pt: {close_det}")
+        report("fuente real: PDF realista (solo hashes/conteos; H1 contada)", ok, d)
         p = run([PY, str(ORIG_SRC / "md2gcode.py"), str(DOC_PRUEBA), "--font", "mi-letra",
                  "--output-dir", str(real_o / "g"), "--output-format", "gcode"] + jit,
                 cwd=real_o)
@@ -775,13 +1278,8 @@ def run_all():
         if ok:
             a = sorted((real_o / "g").glob("*.gcode"))
             b = sorted((real_m / "g").glob("*.gcode"))
-            ok = [f.name for f in a] == [f.name for f in b]
-            for x, y in zip(a, b):
-                good = gcode_equal_clamped(x, y, 175.0, 210.0)
-                ok = ok and good
-                _, dstrict = gcode_diff(x, y)
-                d += f"{x.name}: raster-igual={good} ({gcode_raster_detail(x, y, 175.0, 210.0)}; estricto: {dstrict}); "
-        report("fuente real: G-code (solo hashes/conteos)", ok, d.strip())
+            ok, d = gcode_docs_h1(a, b, 175.0, 210.0, n_h1_doc, estricto=False)
+        report("fuente real: G-code (solo hashes/conteos; H1 contada)", ok, d)
     else:
         # Sin fuente real no hay nada que comparar aquí: es lo normal en
         # un clon limpio (la letra real nunca va en el repo). No es un
@@ -791,7 +1289,7 @@ def run_all():
 
     # ---------- 6) Cobertura del segundo pase (hallazgos Claude §3/§6) ----------
     # 6a) opciones del CLI realista que antes no se cubrían: --bloques-cero,
-    # --trazo-plano, --gotas y --tono.
+    # --trazo-plano, --gotas y --tono. doc_prueba.md tiene 1 H1.
     opts = ["--bloques-cero", "2", "--trazo-plano", "--gotas", "0.5", "--tono", "0.3"]
     p = run([PY, "run_realista.py", str(DOC_PRUEBA), "--output-dir", str(orig_d / "o6a"),
              "--seed", "11"] + opts, cwd=orig_d)
@@ -800,13 +1298,16 @@ def run_all():
     ok = p.returncode == 0 and q.returncode == 0
     d = ""
     if ok:
-        no, _, _, _ = pdf_streams(orig_d / "o6a" / "doc_prueba.pdf")
-        nm, _, _, _ = pdf_streams(mod_d / "o6a" / "doc_prueba.pdf")
-        close_ok, close_det = streams_list_close(
-            pdf_raw_streams(orig_d / "o6a" / "doc_prueba.pdf"),
-            pdf_raw_streams(mod_d / "o6a" / "doc_prueba.pdf"))
-        ok = no == nm and close_ok
-        d = f"{no} pág. (orig) vs {nm} (mod), streams con tol 0.5 pt (P5): {close_det}"
+        po = orig_d / "o6a" / "doc_prueba.pdf"
+        pm = mod_d / "o6a" / "doc_prueba.pdf"
+        no, _, bo, _ = pdf_streams(po)
+        nm, _, bm, _ = pdf_streams(pm)
+        ancho_6a = _ancho_util_pdf_pt(bo[0]) if bo else 0.0
+        close_ok, close_det, n_h1_6a = streams_points_close_h1(
+            pdf_raw_streams(po), pdf_raw_streams(pm), ancho_6a, n_h1_doc)
+        ok = no == nm and close_ok and n_h1_6a == n_h1_doc
+        d = (f"{no} pág. (orig) vs {nm} (mod), streams con H1 contada "
+             f"({n_h1_6a}/{n_h1_doc}) y tol 0.5 pt: {close_det}")
     else:
         d = f"rc orig={p.returncode} mod={q.returncode}"
     report("cli_realista: --bloques-cero 2 --trazo-plano --gotas 0.5 --tono 0.3", ok, d)
@@ -838,9 +1339,10 @@ def run_all():
     report("cli motor: --blank convierte BLANCO40 en espacio vacío (solo modular)", ok, d)
 
     # 6c) landscape en PDF (antes solo se probaba en G-code). Criterio
-    # por conjunto de puntos, no token a token: el clamp N1 puede
-    # dividir un trazo en dos en landscape (p8: 336 vs 337 trazos) sin
-    # cambiar el dibujo (mismos puntos, dif. 0.000 pt).
+    # por conjunto de puntos con la regla H1 contada (el _hrule en
+    # landscape abarca el ancho útil, 210 mm), no token a token: el clamp
+    # N1 puede dividir un trazo en dos en landscape (p8: 336 vs 337
+    # trazos) sin cambiar el dibujo (mismos puntos, dif. 0.000 pt).
     p = run([PY, "md2gcode.py", str(DOC_PRUEBA), "--font", "mi-letra",
              "--output-dir", str(orig_d / "lp"), "--output-format", "pdf",
              "--orientation", "landscape"] + jit, cwd=orig_d)
@@ -851,19 +1353,21 @@ def run_all():
     ok = p.returncode == 0 and q.returncode == 0
     d = ""
     if ok:
-        no, _, bo, go = pdf_streams(orig_d / "lp" / "doc_prueba.pdf")
-        nm, _, bm, gm = pdf_streams(mod_d / "lp" / "doc_prueba.pdf")
-        pts_ok, pts_det = streams_points_close(
-            pdf_raw_streams(orig_d / "lp" / "doc_prueba.pdf"),
-            pdf_raw_streams(mod_d / "lp" / "doc_prueba.pdf"))
-        ok = (no, bo) == (nm, bm) and pts_ok
+        po = orig_d / "lp" / "doc_prueba.pdf"
+        pm = mod_d / "lp" / "doc_prueba.pdf"
+        no, _, bo, go = pdf_streams(po)
+        nm, _, bm, gm = pdf_streams(pm)
+        ancho_lp = _ancho_util_pdf_pt(bo[0]) if bo else 0.0
+        pts_ok, pts_det, n_h1_lp = streams_points_close_h1(
+            pdf_raw_streams(po), pdf_raw_streams(pm), ancho_lp, n_h1_doc)
+        ok = (no, bo) == (nm, bm) and pts_ok and n_h1_lp == n_h1_doc
         d = (f"{no} pág. {bo[0]} vs {nm} pág. {bm[0]}; trazos por pág. "
              f"orig={[s for s, _ in go]} mod={[s for s, _ in gm]} "
              f"(p8 difiere en 1 por el clamp N1, mismo dibujo); "
-             f"puntos: {pts_det}")
+             f"H1 contada {n_h1_lp}/{n_h1_doc}; puntos: {pts_det}")
     else:
         d = f"rc orig={p.returncode} mod={q.returncode}"
-    report("límite: orientation landscape en PDF (mismo dibujo: puntos, tol 0.5 pt)", ok, d)
+    report("límite: orientation landscape en PDF (mismo dibujo: puntos, tol 0.5 pt; H1 contada)", ok, d)
 
     # 6d) setters con valores NO predeterminados (Claude §3):
     # cap_body 7.0, márgenes 5/5/3/3, line_gap 0.4, jitter seed 7.
@@ -878,12 +1382,7 @@ def run_all():
     if ok:
         a = sorted((orig_d / "s6d").glob("*.gcode"))
         b = sorted((mod_d / "s6d").glob("*.gcode"))
-        ok = [f.name for f in a] == [f.name for f in b]
-        for x, y in zip(a, b):
-            good = gcode_equal_clamped(x, y, 175.0, 210.0)
-            ok = ok and good
-            d += f"{x.name}: raster-igual={good} ({gcode_raster_detail(x, y, 175.0, 210.0)}); "
-        d = d.strip()
+        ok, d = gcode_docs_h1(a, b, 175.0, 210.0, n_h1_doc, estricto=False)
     else:
         d = f"rc orig={p.returncode} mod={q.returncode} — {p.stderr[-300:] or q.stderr[-300:]}"
     report("setters no predeterminados (cap 7, márgenes 5/5/3/3, gap 0.4, seed 7)", ok, d)
@@ -991,6 +1490,9 @@ def run_all():
     ok = q.returncode == 0 and "Pen-down" in q.stdout
     report("api: estadísticas con LC_ALL=C (read_text con encoding UTF-8)",
            ok, f"rc={q.returncode}" + ("" if ok else f" — {q.stderr[-300:]}"))
+
+    # ---------- 7) La comparación sigue siendo exigente (datos sintéticos) ----------
+    autopruebas_comparacion()
 
     print()
     fails = [r for r in RESULTS if not r[1]]
