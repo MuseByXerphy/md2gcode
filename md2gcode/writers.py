@@ -21,28 +21,38 @@ from .model import Segment, Stroke
 
 
 class GCodeWriter:
-    def __init__(self, page: int = 1, font_name: str = DEFAULT_FONT):
+    def __init__(self, page: int = 1, font_name: str = DEFAULT_FONT,
+                 alto_pagina_mm: Optional[float] = None):
+        # TAREA 1: alto_pagina_mm es el alto EFECTIVO de esta página (puede
+        # ser mayor que config.AREA_H si el reglado hizo crecer la página).
+        # Por defecto None -> config.AREA_H, comportamiento original intacto.
         self._buf:     List[str] = []
         self._pen_dn:  bool      = False
         self._x:       Optional[float] = None
         self._y:       Optional[float] = None
         self._page     = page
         self._font     = font_name
+        self._alto     = (float(alto_pagina_mm)
+                          if alto_pagina_mm is not None else float(config.AREA_H))
 
     def header(self):
+        # DEFECTO 2 (v2.2): se conserva el formato original del área
+        # (sin .3f). Con alto 210 sale '210.0'; con alto crecido sale el
+        # str() del float (p. ej. '224.08066666666667').
         self._buf += [
             "; ======================================================",
             f"; md2gcode  —  Pagina {self._page}  |  Fuente: {self._font}",
-            f"; Area {config.AREA_W}x{config.AREA_H} mm  F_viaje={config.TRAVEL_F:.0f}  F_trazo={config.DRAW_F:.0f}",
+            f"; Area {config.AREA_W}x{self._alto} mm  F_viaje={config.TRAVEL_F:.0f}  F_trazo={config.DRAW_F:.0f}",
             "; ======================================================",
             "G21        ; mm",
             "G90        ; coordenadas absolutas",
             "G92 X0 Y0 Z0 ; fijar origen",
-            # "G0 X5 Y5 Z1; estacionar",
-            # "G0 Z0; ajustar",
             f"G0 Z{config.PEN_UP_Z:.1f} F500",
             "G4 P0.3",
-            f"G0 X{config.CX0:.2f} Y{config.CY1:.2f} F{config.TRAVEL_F:.0f}",
+            # TAREA 1: si la página creció, la posición inicial va al techo
+            # crecido (self._alto), no a CY1 (=AREA_H). Sin crecimiento,
+            # self._alto == AREA_H y esto es idéntico a antes.
+            f"G0 X{config.CX0:.2f} Y{self._alto:.2f} F{config.TRAVEL_F:.0f}",
             "",
         ]
 
@@ -74,7 +84,7 @@ class GCodeWriter:
         self._pen_dn = False
 
     def _z_down(self):
-        # Bajada lenta + pausa para que el servo asiente antes de dibujar
+        # DEFECTO 5 (v2.2): restaurado PEN_DOWN_F (5000), no DRAW_F (2700).
         self._buf.append(f"G1 Z{config.PEN_DOWN_Z:.1f} F{config.PEN_DOWN_F:.0f}")
         if config.PEN_SETTLE > 0:
             self._buf.append(f"G4 P{config.PEN_SETTLE:.2f}")
@@ -92,53 +102,36 @@ class GCodeWriter:
         return "\n".join(self._buf)
 
 
-# ═════════════════════════════════════════════════════════════════════════════
-# 8b – ESCRITOR DE PDF (vectorial)
-# ═════════════════════════════════════════════════════════════════════════════
-
 class PDFWriter:
-    """
-    Escritor de PDF vectorial. Expone la misma interfaz que GCodeWriter
-    (header() / emit(segs) / footer() / get()) para poder sustituirla sin
-    duplicar nada de la lógica de Layout: ambas reciben exactamente los
-    mismos Segment[] ya producidos por process_segments().
-
-    Diferencia clave de diseño respecto a GCodeWriter: cada página de
-    G-code es un archivo independiente, pero un documento PDF de varias
-    páginas debe ser UN SOLO archivo. Por eso PDFWriter puede recibir un
-    Canvas de reportlab ya creado (parámetro `canvas`) y compartirlo entre
-    instancias — una por página — en vez de crear uno nuevo cada vez:
-        - Si se construye SIN `canvas`: crea uno propio (modo independiente,
-          equivalente a "una página = un PDF"); get() lo serializa.
-        - Si se construye CON `canvas`: usa el canvas compartido y get()
-          no hace nada (quien posea el canvas debe serializarlo una sola
-          vez, al final, con canvas.getpdfdata()).
-
-    1 mm del área de trabajo == 1 mm en el PDF (conversión vía _PDF_MM),
-    así que el documento resultante es una representación fiel a escala
-    real de lo que el plotter dibujaría.
-    """
-
     def __init__(self, page: int = 1, font_name: str = DEFAULT_FONT,
-                 canvas: Optional["_PDFCanvas"] = None):
+                 canvas: Optional["_PDFCanvas"] = None,
+                 alto_pagina_mm: Optional[float] = None):
         if not _HAS_REPORTLAB:
             raise RuntimeError(
                 "reportlab no está instalado — instala con: pip install reportlab"
             )
         self._page         = page
         self._font         = font_name
+        # TAREA 1: alto EFECTIVO de esta página. Por defecto AREA_H (210).
+        # Si el reglado hizo crecer la página, layout.py pasa
+        # alto_pagina_mm=224.08 (o lo que toque) y:
+        #   - header() fija el pagesize a ese alto (no lo baja a 210),
+        #   - _bounded() recorta contra ese alto (no contra AREA_H).
+        self._alto         = (float(alto_pagina_mm)
+                              if alto_pagina_mm is not None else float(config.AREA_H))
         self._owns_canvas  = canvas is None
         self._buf          = io.BytesIO() if canvas is None else None
         self._c             = canvas if canvas is not None else _PDFCanvas(
-            self._buf, pagesize=(config.AREA_W * _PDF_MM, config.AREA_H * _PDF_MM),
+            self._buf, pagesize=(config.AREA_W * _PDF_MM, self._alto * _PDF_MM),
         )
-        self._n_strokes     = 0   # nº de trazos dibujados (para diagnóstico)
-        self._n_clamped     = 0   # nº de puntos que se tuvieron que recortar
+        self._n_strokes     = 0
+        self._n_clamped     = 0
 
     def header(self):
-        # Fija el tamaño de ESTA página (relevante si el documento mezcla
-        # orientaciones entre páginas — AREA_W/AREA_H reflejan la actual).
-        self._c.setPageSize((config.AREA_W * _PDF_MM, config.AREA_H * _PDF_MM))
+        # TAREA 1: NO se reimpone AREA_H. El pagesize se fija al alto
+        # efectivo de la página (crecido o no). Con alto_pagina_mm=None
+        # (por defecto), self._alto == AREA_H y esto es idéntico a antes.
+        self._c.setPageSize((config.AREA_W * _PDF_MM, self._alto * _PDF_MM))
         self._c.setTitle(f"md2gcode — página {self._page}")
         self._c.setAuthor("md2gcode")
         self._c.setLineWidth(0.3 * _PDF_MM)
@@ -161,24 +154,20 @@ class PDFWriter:
             self._n_strokes += 1
 
     def _bounded(self, pts: Stroke) -> Stroke:
-        """
-        Recorta cada punto al área de trabajo actual (0..AREA_W, 0..AREA_H),
-        igual que hace _clamp() en el resto del pipeline para G-code. Esto
-        evita que un trazo fuera de rango (por un cálculo previo erróneo)
-        termine dibujándose fuera de la hoja en el PDF.
-        """
+        # TAREA 1: el recorte vertical es contra el alto EFECTIVO de la
+        # página (self._alto), no contra AREA_H. Sin crecimiento,
+        # self._alto == AREA_H y el comportamiento es idéntico al original.
         out: Stroke = []
         for x, y in pts:
             cx = config._clamp(x, 0.0, config.AREA_W)
-            cy = config._clamp(y, 0.0, config.AREA_H)
+            cy = config._clamp(y, 0.0, self._alto)
             if cx != x or cy != y:
                 self._n_clamped += 1
             out.append((cx, cy))
         return out
 
     def get(self) -> bytes:
+        # DEFECTO 3 (v2.2): era '_owns_canvas' (NameError); es self._owns_canvas.
         if not self._owns_canvas:
-            # Este writer comparte canvas con otras páginas; solo quien
-            # creó el canvas debe finalizar/serializar el documento.
             return b""
         return self._c.getpdfdata()

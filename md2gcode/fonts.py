@@ -13,8 +13,6 @@ from typing import Dict, List, Optional, Tuple
 try:
     from HersheyFonts import HersheyFonts as _HF
 except ImportError:
-    # Una librería no debe terminar el proceso al importar (hallazgo
-    # Claude §6, Bajo): quien importa decide qué hacer con el error.
     raise ImportError("ERROR: instala HersheyFonts →  pip install hershey-fonts")
 
 from . import config
@@ -27,14 +25,11 @@ FONTS: Dict[str, Dict] = {
     "sans-medium":   {"hershey": "futuram",   "desc": "Sans-serif trazo medio"},
     "script":        {"hershey": "scripts",   "desc": "Cursiva simple  (muy pocos levantamientos)"},
     "script-bold":   {"hershey": "scriptc",   "desc": "Cursiva con serif"},
-    "serif":         {"hershey": "timesr",    "desc": "Romana con serif  (estilo Times)"},
-    "serif-italic":  {"hershey": "timesi",    "desc": "Romana itálica"},
+    "serif":         {"hershey": "timesr",   "desc": "Romana con serif  (estilo Times)"},
+    "serif-italic":  {"hershey": "timesi",   "desc": "Romana itálica"},
     "gothic":        {"hershey": "gothiceng", "desc": "Gótica inglesa"},
     "classic":       {"hershey": "rowmans",   "desc": "Romana sans clásica"},
     "classic-bold":  {"hershey": "rowmand",   "desc": "Romana sans trazo doble"},
-    # [MI-LETRA] Tu caligrafía, vectorizada con scan_to_font.py. La clave
-    # "hershey" es solo la fuente de respaldo para los símbolos que no dibujaste
-    # (/ + = % * etc.).  El JSON se busca junto a md2gcode.py o en la carpeta actual.
     "mi-letra":      {"hershey": "futural", "custom": "mi_letra.json",
                       "desc": "Mi caligrafía (vectorizada desde mis hojas)"},
 }
@@ -50,9 +45,7 @@ def list_fonts():
     print()
 
 
-# ── [MI-LETRA] carga de fuentes manuscritas ──────────────────────────────────
 _CUSTOM_FONT_CACHE: Dict[str, Optional[dict]] = {}
-# Tipografía "de imprenta" → signo que sí dibujaste
 _CUSTOM_ALIASES = {ord(k): v for k, v in {
     "\u201c": '"', "\u201d": '"', "\u00ab": '"', "\u00bb": '"', "\u2018": "'",
     "\u2019": "'", "\u00b4": "'", "`": "'", "\u2013": "-", "\u2014": "-",
@@ -74,7 +67,7 @@ def _load_custom_font(fname: str) -> Optional[dict]:
                 if "glyphs" not in data:
                     raise ValueError("JSON sin clave 'glyphs'")
                 break
-            except Exception as e:                      # noqa: BLE001
+            except Exception as e:
                 print(f"[!] No se pudo leer la fuente {p}: {e}")
                 data = None
     if data is None:
@@ -91,19 +84,12 @@ class TextEngine:
         self._hershey_name = FONTS[font_key]["hershey"]
         self._hf_cache: Dict[float, _HF] = {}
         self._space_cache: Dict[float, float] = {}
-        # [MI-LETRA] fuente manuscrita (None si la fuente elegida es Hershey).
-        # font_path (nuevo): ruta explícita al JSON, p. ej. para probar con
-        # otra fuente sin que el archivo tenga que llamarse mi_letra.json.
-        # Sin font_path no cambia nada: se usa el "custom" del catálogo.
         if font_path is not None:
             self._custom: Optional[dict] = _load_custom_font(font_path)
         else:
             _cf = FONTS[font_key].get("custom")
             self._custom: Optional[dict] = _load_custom_font(_cf) if _cf else None
         self._layout_cache: Dict[Tuple[str, float, object], Tuple[list, float]] = {}
-        # Configuración de variación humana del trazo (opcional). Si no se
-        # pasa ninguna, se usa la global HUMAN_JITTER (desactivada por
-        # defecto), por lo que el comportamiento no cambia si no se solicita.
         self.jitter: HumanJitterConfig = jitter if jitter is not None else HUMAN_JITTER
 
     def _hf(self, cap_h: float) -> _HF:
@@ -127,7 +113,6 @@ class TextEngine:
 
     def space_w(self, cap_h: float) -> float:
         if self._custom is not None:
-            # separación real entre palabras = "tracking" tras la última letra + espacio
             return (float(self._custom.get("space_w", 420)) +
                     float(self._custom.get("tracking", 140))) * cap_h / float(
                         self._custom.get("units_per_em", 1000))
@@ -139,12 +124,11 @@ class TextEngine:
             self._space_cache[cap_h] = max(sp, cap_h * 0.5)
         return self._space_cache[cap_h]
 
-    # ── [MI-LETRA] ────────────────────────────────────────────────────────────
     def _fallback_glyph(self, ch: str, cap_h: float, k: float):
         """Glifo para un carácter que no está en tu JSON → (trazos_mm, ancho_mm)."""
         glyphs = self._custom["glyphs"]
         nf = unicodedata.normalize("NFD", ch)
-        if len(nf) == 2 and nf[1] == "\u0308" and nf[0] in glyphs:      # ä ë ï ö ü (+ mayús.)
+        if len(nf) == 2 and nf[1] == "\u0308" and nf[0] in glyphs:
             g = glyphs[nf[0]]
             v = g["variants"][0]
             top = max(py for st in v for _, py in st) + 120.0
@@ -152,14 +136,14 @@ class TextEngine:
             dots = [[(w * 0.30, top), (w * 0.30, top - 45.0)],
                     [(w * 0.75, top), (w * 0.75, top - 45.0)]]
             return ([[(px * k, py * k) for px, py in st] for st in list(v) + dots], w * k)
-        if ch in "•·":                                  # viñeta de las listas: círculo pequeño
+        if ch in "•·":
             cx, cy, r = 60.0, float(self._custom.get("baseline", 250)) + 230.0, 50.0
             circ = [(cx + r * math.cos(2 * math.pi * i / 10), cy + r * math.sin(2 * math.pi * i / 10))
                     for i in range(11)]
             return [[(px * k, py * k) for px, py in circ]], 2 * r * k
-        try:                                            # símbolo no dibujado → Hershey
+        try:
             raw = [s for s in self._hf(cap_h).strokes_for_text(ch) if len(s) >= 2]
-        except Exception:                               # noqa: BLE001
+        except Exception:
             raw = []
         if not raw:
             return [], cap_h * 0.35
@@ -168,13 +152,6 @@ class TextEngine:
         return [[(px - x0, py) for px, py in s] for s in raw], x1 - x0
 
     def _custom_layout(self, text: str, cap_h: float):
-        """→ (trazos, ancho_mm, registros_por_glifo). Trazos en mm con x desde 0 e y dentro de la caja EM
-        (0 = fondo de la caja, cap_h = tope), igual que la salida de Hershey."""
-        # A1 (defensivo): la clave incluye la seed, porque la variante
-        # elegida por glifo depende de ella (crc32 de seed|pos|texto).
-        # En uso normal cada TextEngine es nuevo por llamada y la caché
-        # nace vacía, pero si se reutiliza un TextEngine cambiando la
-        # seed, sin esto se reutilizarían variantes viejas.
         seed = getattr(self.jitter, "seed", None)
         key = (text, cap_h, seed)
         hit = self._layout_cache.get(key)
@@ -187,7 +164,7 @@ class TextEngine:
         space = float(cf.get("space_w", 420)) * k
         t = text.translate(_CUSTOM_ALIASES)
         strokes: list = []
-        recs: list = []                # (trazos, x_inicio, ancho, nº_palabra) por glifo
+        recs: list = []
         word = 0
         x, last_v = 0.0, {}
         for pos, ch in enumerate(t):
@@ -201,7 +178,7 @@ class TextEngine:
             if g is not None:
                 variants = g["variants"]
                 v = zlib.crc32(f"{seed}|{pos}|{t}".encode("utf-8")) % len(variants)
-                if len(variants) > 1 and last_v.get(ch) == v:      # no repetir la misma
+                if len(variants) > 1 and last_v.get(ch) == v:
                     v = (v + 1) % len(variants)
                 last_v[ch] = v
                 sts = [[(x + px * k, py * k) for px, py in st] for st in variants[v]]
@@ -221,22 +198,27 @@ class TextEngine:
         return strokes, width, recs
 
     def _human_custom_segments(self, text: str, cap_h: float, x: float, y_top: float,
-                               dx: float) -> List[Segment]:
-        """Escritura 'a mano' con tu letra: variaciones por línea, palabra y letra
-        (ver HumanJitterConfig.natural) + temblor de trazo. Nunca ensancha la línea
-        respecto al ancho que calculó el ajuste de línea (wrap)."""
+                               dx: float,
+                               alto_pagina_mm: Optional[float] = None,
+                               min_y_mm: Optional[float] = None) -> List[Segment]:
+        # TAREA 1 / v2.3: alto_pagina_mm y min_y_mm son el alto efectivo y
+        # el borde inferior EFECTIVO de la página (pueden diferir de
+        # AREA_H / 0.0 si el reglado hizo crecer la página o si la última
+        # línea aceptada tiene descendentes por debajo de 0.0 en Y_pagina
+        # pero sigue sobre la hoja física). Por defecto AREA_H / 0.0:
+        # comportamiento original intacto para llamadores sin estos kwargs.
+        hi = float(alto_pagina_mm) if alto_pagina_mm is not None else float(config.AREA_H)
+        lo = float(min_y_mm) if min_y_mm is not None else 0.0
         cf, jit = self._custom, self.jitter
         nat = max(0.0, float(getattr(jit, "natural", 1.0)))
         _, width, recs = self._custom_layout(text, cap_h)
         k = cap_h / float(cf.get("units_per_em", 1000))
         track = float(cf.get("tracking", 140)) * k
         space = float(cf.get("space_w", 420)) * k
-        pivot = float(cf.get("baseline", 250.0)) * k          # y de la línea de base (mm, caja EM)
-        s_ = max(0.3, cap_h / 5.0)                            # misma escala que humanize_glyph_points
-        u = cap_h / 9.0                                       # 1.0 con el tamaño de cuerpo por defecto
+        pivot = float(cf.get("baseline", 250.0)) * k
+        s_ = max(0.3, cap_h / 5.0)
+        u = cap_h / 9.0
         rng = jit.rng_for("linea", text, round(x, 2), round(y_top, 2))
-
-        # ── nivel línea: sangría irregular, inclinación, ondulación, altura y tamaño ──
         x_wob = rng.uniform(-1, 1) * 0.40 * u * nat
         tilt = math.tan(math.radians(rng.uniform(-1, 1) * 0.25 * nat))
         w_amp = rng.uniform(0.4, 1.0) * 0.30 * u * nat
@@ -244,26 +226,23 @@ class TextEngine:
         w_ph = rng.uniform(0.0, 2 * math.pi)
         line_dy = rng.uniform(-1, 1) * 0.20 * u * nat
         line_sz = 1.0 + rng.uniform(-1, 1) * 0.02 * nat
-
-        # ── nivel palabra / letra ──
         extra, cur_word, word_dy = 0.0, -1, 0.0
         placed = []
         for sts, gx, gw, widx in recs:
             if widx != cur_word:
                 if cur_word >= 0:
-                    extra += rng.uniform(-1, 1) * 0.20 * nat * space     # espacio irregular
+                    extra += rng.uniform(-1, 1) * 0.20 * nat * space
                 cur_word = widx
                 word_dy = rng.uniform(-1, 1) * 0.15 * u * nat
             else:
-                extra += rng.uniform(-1, 1) * 0.12 * nat * track          # separación irregular
+                extra += rng.uniform(-1, 1) * 0.12 * nat * track
             dy = word_dy + rng.uniform(-1, 1) * jit.baseline_amp * s_
             sz = line_sz * (1.0 + rng.uniform(-1, 1) * jit.size_jitter)
             sh = math.tan(math.radians(rng.uniform(-1, 1) * jit.slant_jitter))
             placed.append((sts, gx, gx + extra, gw, dy, sz, sh))
         end = max((nx + gw for _, _, nx, gw, _, _, _ in placed), default=0.0)
         comp = min(1.0, width / end) if end > 0 and width > 0 else 1.0
-
-        if getattr(self, "_scfg", None) is None:                # temblor/sobre-trazo/presión por trazo
+        if getattr(self, "_scfg", None) is None:
             self._scfg = dataclasses.replace(jit, baseline_amp=0.0, slant_jitter=0.0,
                                              size_jitter=0.0)
         out: List[Segment] = []
@@ -279,8 +258,12 @@ class TextEngine:
                     xx = nx + (rx + ry * sh) * sz
                     yy = pivot + ry * sz + dy
                     yy += tilt * xx + w_amp * math.sin(2 * math.pi * xx / w_per + w_ph) + line_dy
+                    # TAREA 1 / v2.3: clamp vertical contra el alto EFECTIVO
+                    # (hi) y el borde inferior EFECTIVO (lo), no contra
+                    # AREA_H / 0.0. Sin crecimiento ni descendentes, hi==AREA_H
+                    # y lo==0.0 (idéntico a antes).
                     pts.append((config._clamp(x + dx + xx + x_wob, 0.0, config.AREA_W),
-                                config._clamp(y_top - cap_h + yy, 0.0, config.AREA_H)))
+                                config._clamp(y_top - cap_h + yy, lo, hi)))
                 pts = humanize_glyph_points(pts, self._scfg, cap_h,
                                             char_salt=(text, round(x + dx, 2), round(y_top, 2), idx))
                 out.append(Segment(pts))
@@ -321,7 +304,14 @@ class TextEngine:
         y_top: float,
         align: str = "left",
         cell_w: float = 0.0,
+        alto_pagina_mm: Optional[float] = None,
+        min_y_mm: Optional[float] = None,
     ) -> List[Segment]:
+        # TAREA 1 / v2.3: alto_pagina_mm y min_y_mm son el alto y el borde
+        # inferior EFECTIVOS de la página. Por defecto AREA_H / 0.0:
+        # comportamiento original intacto para llamadores sin estos kwargs.
+        hi = float(alto_pagina_mm) if alto_pagina_mm is not None else float(config.AREA_H)
+        lo = float(min_y_mm) if min_y_mm is not None else 0.0
         if not text.strip():
             return []
         tw = self.text_width(text, cap_h)
@@ -331,9 +321,10 @@ class TextEngine:
                 dx = max(0.0, (cell_w - tw) / 2)
             elif align == "right":
                 dx = max(0.0, cell_w - tw)
-        if self._custom is not None:                     # [MI-LETRA]
+        if self._custom is not None:
             if self.jitter.enabled:
-                return self._human_custom_segments(text, cap_h, x, y_top, dx)
+                return self._human_custom_segments(text, cap_h, x, y_top, dx,
+                                                   alto_pagina_mm=hi, min_y_mm=lo)
             raw = self._custom_layout(text, cap_h)[0]
         else:
             raw = list(self._hf(cap_h).strokes_for_text(text))
@@ -341,18 +332,15 @@ class TextEngine:
         for stroke_idx, stroke in enumerate(raw):
             if len(stroke) < 2:
                 continue
+            # TAREA 1 / v2.3: clamp vertical contra hi/lo (alto y borde
+            # inferior EFECTIVOS), no contra AREA_H / 0.0. Sin crecimiento
+            # ni descendentes, hi==AREA_H y lo==0.0 (idéntico a antes).
             pts: Stroke = [
                 (config._clamp(x + dx + hx, 0.0, config.AREA_W),
-                 config._clamp(y_top - cap_h + hy, 0.0, config.AREA_H))
+                 config._clamp(y_top - cap_h + hy, lo, hi))
                 for hx, hy in stroke
             ]
             if self.jitter.enabled:
-                # Salt determinista por trazo: depende del texto, la
-                # posición de inicio y el índice del trazo dentro del
-                # texto, de modo que el mismo carácter en el mismo lugar
-                # siempre tiembla igual si se usa una seed fija, pero
-                # trazos distintos (incluso de la misma letra repetida en
-                # otra posición) reciben variación independiente.
                 pts = humanize_glyph_points(
                     pts, self.jitter, cap_h,
                     char_salt=(text, round(x + dx, 2), round(y_top, 2), stroke_idx),
