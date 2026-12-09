@@ -1,10 +1,11 @@
-# README — Reglado (Ronda 1)
+# README — Reglado, ecuaciones y registro 1:1
 
-Este documento describe la Ronda 1 del reglado de `md2gcode`: qué es, cómo
-se calibra, cómo se detecta, cómo se integra en el motor y cómo se prueba.
-La Ronda 2 (ecuaciones manuscritas, registro 1:1 escáner–impresora y
-editor de puntos) no forma parte de este documento ni del código
-entregado.
+Este documento describe el reglado de `md2gcode` (Ronda 1) y las
+integraciones opt-in de la Ronda 2: compositor de ecuaciones manuscritas,
+registro 1:1 escáner–impresora y reinicio del cursor al cambiar de página.
+La calibración del papel sigue siendo independiente del compositor y del
+perfil de impresión. Las opciones nuevas están desactivadas por defecto;
+sin ellas se conserva el flujo v2.3.
 
 ---
 
@@ -304,9 +305,11 @@ Qué cubren:
   real, el documento de 32 líneas sale en **1 página** (no se omiten
   renglones; la página crece).
 
-Solo stdlib + PIL + numpy. Sin letra real ni correos. La suite de los tres
-archivos contiene **74 pruebas** (40 de reglado, 17 del detector y 17 de
-integración).
+Solo stdlib + PIL + numpy para el reglado/detector. Sin letra real ni
+correos. Los tres archivos originales de reglado contienen 74 pruebas
+(40 de `reglado.py`, 17 del detector y 17 de integración); con Ronda 2,
+el repositorio contiene **93 tests**: esos 74 + 11 de ecuaciones + 7 de
+registro de impresión + 1 de reinicio del cursor al final de página.
 
 ### 6.2 Suite de equivalencia
 
@@ -319,7 +322,10 @@ reglas ignoradas contra el número de H1 del Markdown
 (`contar_h1_markdown`); si el conteo no cuadra, o si un `---` falta en un
 lado, FALLA. Las pruebas nuevas de reglado no la tocan.
 
-Resultado medido 2026-12-09: **46 comprobaciones, PASA, salida 0**.
+La suite contiene **46 comprobaciones**. El criterio de aceptación de
+esta corrección es **46/46 PASA, exit 0**, con el compositor manuscrito
+desactivado. No se afirma aquí que esta entrega haya obtenido ese resultado:
+la verificación final corresponde a la ejecución local de Muse.
 
 ### 6.3 Flujo con escaneos reales
 
@@ -344,9 +350,82 @@ Resultado medido 2026-12-09: **46 comprobaciones, PASA, salida 0**.
 
 ---
 
-## 7. Fuera de la Ronda 1
+## 7. Ronda 2: ecuaciones manuscritas (opt-in)
 
-No se implementan aquí: ecuaciones manuscritas (`ecuaciones.py`), registro
-1:1 escáner–impresora (`registro_impresion.py`) ni editor de puntos sobre
-el escaneo. Se harán en la Ronda 2 tras verificar la Ronda 1 con escaneos
-reales. No hay código muerto de Ronda 2 en los archivos entregados.
+El módulo `md2gcode/ecuaciones.py` compone expresiones con glifos y
+elementos geométricos: letras/números, operadores, fracciones, raíces y
+super/subíndices. La integración se activa explícitamente mediante:
+
+```
+python -m md2gcode.cli_registro documento.md --ecuaciones-manuscritas
+```
+
+En la API, el parámetro es `ecuaciones_manuscritas=True` para `convert()` o
+`render_pages()`. Su valor por defecto es `False`. Sin la opción, `Layout`
+no entrega `TextEngine` a `latex_to_segments()` ni a `latex_width_mm()`;
+por tanto, las expresiones siguen el camino mathtext/esqueleto de v2.3.
+Si matplotlib no está disponible, LaTeX se omite y no se usa el compositor
+como sustituto.
+
+Los bloques `$$...$$` mantienen la línea base de v2.3:
+`y - 1.8 * lh`, con una reserva mínima de `2 * lh`. Si el compositor está
+activado y la caja es más alta, se reserva su altura real.
+
+## 8. Ronda 2: registro 1:1 escáner–impresora (opt-in)
+
+`md2gcode/registro_impresion.py` representa la calibración como una
+transformación afín 2D:
+
+```
+x_pdf = a*x_mm + b*y_mm + e
+y_pdf = c*x_mm + d*y_mm + f
+```
+
+El perfil contiene la transformación, el área imprimible, metadatos y
+tolerancias declaradas. `calibrar()` estima los seis parámetros a partir
+de puntos emparejados y puede medir el error en puntos de control separados.
+`guardar_perfil()` y `cargar_perfil()` persisten el JSON.
+
+La exportación con perfil se hace con `cli_registro.py`:
+
+```
+python -m md2gcode.cli_registro --registro perfil.json \\
+  --exportar-md documento.md --output-dir salida
+```
+
+`Layout` transforma los segmentos en milímetros antes de pasarlos a
+`PDFWriter`; no se transforma un PDF ya serializado. Un perfil identidad
+devuelve los segmentos originales, para no introducir cambios numéricos.
+El perfil no altera el G-code ni `cli_reglado.py`. La precisión física
+depende del escáner, el alimentador y la calibración; las tolerancias del
+JSON son mediciones declaradas, no garantías.
+
+## 9. Ronda 2: cursor de reglado (Tarea C)
+
+`_flush()` no reinicia inmediatamente el cursor. Marca el reinicio como
+pendiente y `_posicionar_en_renglon()` lo consume antes de ubicar el primer
+contenido de la página siguiente. Esto conserva `renglon_actual` tras el
+flush final de `run()` y reinicia a renglón 0 cuando hay un salto de página
+real.
+
+## 10. Verificación completa
+
+Ejecutar desde la raíz del repositorio:
+
+```
+python -m unittest discover -s pruebas -v
+python pruebas/probar_equivalencia.py
+```
+
+El inventario contiene **93 tests** (74 de la Ronda 1 + 11 de ecuaciones
++ 7 de registro + 1 de Tarea C) y **46 comprobaciones** en la suite de
+equivalencia. Los criterios de aceptación son 93 tests sin fallos (exit 0)
+y 46/46 PASA (exit 0) con `--ecuaciones-manuscritas` desactivado. No se
+declara que esos resultados hayan sido obtenidos en esta sesión; la
+verificación final se ejecuta en el entorno local de Muse.
+
+Los tests y `pruebas/mi_letra_ejemplo.json` usan datos sintéticos. El
+fixture de fuente incluido es de líneas rectas y no contiene letra real.
+No se incorporan correos personales ni una fuente manuscrita privada.
+
+---

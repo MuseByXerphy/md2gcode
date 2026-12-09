@@ -233,6 +233,46 @@ class TestMapeoHojaPagina(unittest.TestCase):
                          f"tras emitir 1 página el contador debe ser 2; es "
                          f"{layout._page_num}")
 
+    def test_cursor_reglado_se_reinicia_tras_salto_de_pagina(self):
+        """El cursor se reinicia al cambiar de página y avanza después."""
+        from md2gcode import config
+        from md2gcode.fonts import TextEngine
+        from md2gcode.jitter import HumanJitterConfig
+        from md2gcode.layout import Layout
+        from md2gcode.markdown import parse_md
+        from md2gcode.reglado import ConfigReglado
+
+        cfg = ConfigReglado(
+            paso_mm=6.942666666666667,
+            primer_renglon_mm=228.08066666666667,
+            tipo_hoja="raya_simple", tipo_papel="blanco",
+            alto_hoja_mm=260.0, ancho_hoja_mm=200.0,
+            separacion_par_mm=None, confianza=0.867,
+            origen="detector",
+        )
+        # Documento: unas líneas, una tabla grande que fuerza salto, más líneas.
+        rows = "\n".join(f"| {i} | celda larga {i} |" for i in range(40))
+        md = ("Línea antes 1\n\nLínea antes 2\n\n"
+              "| A | B |\n|---|---|\n" + rows + "\n\n"
+              "Línea después 1\n\nLínea después 2\n")
+        blocks = parse_md(md, blank=False)
+        config._configure_page("portrait")
+        eng = TextEngine("sans", jitter=HumanJitterConfig(enabled=False))
+        layout = Layout(eng, output_format="gcode", reglado_cfg=cfg,
+                        reglado_margen_inferior_mm=13.0)
+        pages = layout.run(blocks, font_name="sans")
+
+        self.assertGreaterEqual(len(pages), 2, "la tabla debe forzar ≥2 páginas")
+        # Aritmética del cursor: 2 líneas antes + reset a 0 en el salto
+        # + 2 líneas después = 2. Sin reset sería 4; un reset en el flush
+        # final lo dejaría incorrectamente en 0.
+        self.assertEqual(layout._reglado_cursor.renglon_actual, 2)
+        # La última línea «después» queda anclada al renglón 1 de la página
+        # nueva: y_renglon(1) - margen inferior (13 mm) = 208.138 mm.
+        self.assertAlmostEqual(
+            layout._reglado_ultima_y, cfg.y_renglon(1) - 13.0, places=2
+        )
+
     def test_32_renglones_caben_si_la_pagina_admite_el_bloque(self):
         from unittest import mock
         cap = config.CAP_H["body"]

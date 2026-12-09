@@ -9,8 +9,10 @@ a token** salvo lo documentado, y **G-code equivalente geométricamente**
 cambia la organización (y las opciones que antes se inyectaban con
 monkey-patching ahora son opciones nativas), más las divergencias
 intencionadas listadas abajo (correcciones de bugs del original). El
-veredicto de equivalencia lo da `pruebas/probar_equivalencia.py`; este
-README no fija conteos ni afirma PASA.
+la suite `pruebas/probar_equivalencia.py` contiene 46 comprobaciones; el
+criterio de aceptación es **46/46 PASA, exit 0**. Este documento no afirma
+que la ejecución de esta entrega haya pasado: la verificación final se hace
+en el entorno local de Muse.
 
 Flujo:
 
@@ -167,7 +169,7 @@ las garantías de alineación, en `README-reglado.md`.
 
 ## Estructura
 
-24 archivos `.py` en `md2gcode/` (un módulo por responsabilidad):
+27 archivos `.py` en `md2gcode/` (un módulo por responsabilidad):
 
 ```
 md2gcode/
@@ -195,6 +197,9 @@ md2gcode/
   reglado.py      geometría de papel: ConfigReglado, CursorReglado
   calibrar_reglado.py  detector de renglones y clasificador de papel
   cli_reglado.py  CLI optativa de reglado (detectar / convertir)
+  ecuaciones.py   compositor opt-in de cajas manuscritas
+  registro_impresion.py  calibración afín escáner–impresora
+  cli_registro.py CLI optativa de registro 1:1 y exportación PDF
 pruebas/
   doc_prueba.md         documento sintético que ejercita todo
   mi_letra_ejemplo.json fuente SINTÉTICA (3 glifos de líneas rectas,
@@ -205,6 +210,8 @@ pruebas/
   test_reglado.py       tests de reglado.ConfigReglado / CursorReglado
   test_calibrar_reglado.py  tests del detector (calibrar_reglado)
   test_integracion_reglado.py  tests de integración Layout + reglado
+  test_ecuaciones.py   11 tests del compositor (fuente sintética/Hershey)
+  test_registro_impresion.py  7 tests de calibración y transformación afín
 requirements.txt  dependencias con versiones fijadas
 ```
 ## Qué cambió respecto al original
@@ -386,10 +393,12 @@ modular corrige el bug o quita la línea, y la salida difiere a propósito.
 Igual para el plot con `y = 2` (el original aborta con `TypeError`) y
 `BLANCO500` (el original da 3 páginas, dos vacías; el modular, 2).
 
-Resultado: se verifica al correr la suite en cada entorno. Este README
-no fija un número de comprobaciones ni afirma PASA; el veredicto es la
-última línea que imprime la prueba (PASA o FALLA, con código de salida
-0 o 1). SHA-256 de los originales contra los que se comparó (2026-12-06,
+La suite contiene **46 comprobaciones**. El criterio de aceptación de
+esta corrección es **46/46 PASA, exit 0**, con las opciones nuevas
+desactivadas. No se afirma aquí que esta entrega haya obtenido ese
+resultado: el veredicto debe salir de ejecutar el script en el entorno
+local de Muse. La última línea indica PASA o FALLA y el proceso devuelve
+código 0 o 1. SHA-256 de los originales contra los que se comparó (2026-12-06,
 impresos también al inicio de cada corrida):
 
 ```
@@ -397,6 +406,70 @@ md2gcode.py:        17fd7c985611af3366f33071c97cb15f1e7aa61e2151350fd71dddfd27c1
 run_realista.py:    f8407fc14f1f8a73948ce2626829eb301b7b3c9406aa30993660e2d8fccdf50c
 to_notebookCarta.py: 2c6388ece69872f75edc4ebd2e4516311afc4cad43c02951ccd4b3cc89e87e84
 ```
+## Ecuaciones manuscritas (opt-in)
+
+El compositor `md2gcode/ecuaciones.py` admite letras, números, operadores,
+fracciones, raíces y super/subíndices mediante cajas geométricas. No cambia
+el comportamiento por defecto: `ecuaciones_manuscritas=False` en la API y
+la opción de CLI está apagada si no se especifica.
+
+Para activarlo explícitamente:
+
+```
+python -m md2gcode.cli_registro documento.md --ecuaciones-manuscritas
+```
+
+La opción pública equivalente es `api.convert(...,
+ecuaciones_manuscritas=True)` o `api.render_pages(...,
+ecuaciones_manuscritas=True)`. Sin ella, `Layout` no pasa el motor tipográfico
+a `latex.py`: se conserva el renderizado mathtext/esqueleto de v2.3. Si
+matplotlib no está disponible, las expresiones LaTeX se omiten incluso si
+se solicita el compositor.
+
+Los bloques `$$...$$` mantienen la posición de línea base de v2.3
+(`y - 1.8·lh`) y reservan como mínimo `2·lh`; una caja manuscrita más alta
+reserva su altura real para no solaparse con la línea siguiente.
+
+## Registro 1:1 escáner–impresora (opt-in)
+
+`registro_impresion.py` calibra una transformación afín de coordenadas
+físicas (escaneo → impresión), guarda/carga un perfil JSON y puede
+transformar segmentos antes de exportarlos a PDF. La exportación se realiza
+con `cli_registro.py`:
+
+```
+python -m md2gcode.cli_registro --registro perfil.json \\
+  --exportar-md documento.md --output-dir salida
+```
+
+La transformación se aplica a los segmentos en milímetros antes de que
+`PDFWriter` los convierta a puntos PDF. Un perfil identidad conserva los
+segmentos originales. La zona imprimible se valida/recorta en la fase de
+escritura según el comportamiento de `PDFWriter`; no se afirma que la
+tolerancia declarada sea una garantía física.
+
+## Tarea C: cursor de reglado entre páginas
+
+Al cerrar una página, `Layout` deja pendiente el reinicio del cursor. El
+reinicio se consume cuando se solicita la primera posición de renglón de la
+página siguiente. Así, un flush final no borra el `renglon_actual` observable
+al terminar `run()`, mientras que el salto real de página sí empieza en el
+renglón 0.
+
+## Tests del proyecto
+
+Los archivos de pruebas contienen **93 tests**: 74 de la base de Ronda 1,
+11 de ecuaciones, 7 de registro de impresión y 1 de reinicio del cursor en
+el límite de página. Para ejecutarlos:
+
+```
+python -m unittest discover -s pruebas -v
+```
+
+El criterio de aceptación es que los 93 terminen sin fallos (exit 0).
+La cifra describe el conjunto de pruebas, no un resultado de ejecución
+de esta sesión.
+
 ## Privacidad
 
 Tu letra es dato personal. En este paquete no hay letra real de nadie:
