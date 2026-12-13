@@ -6,6 +6,8 @@ md2gcode toma un archivo `.md` y genera un PDF donde el texto aparece escrito co
 
 Puedes usar este proyecto y los demás de la familia (el puente ESP32-plotter y el expansor de glifos) desde la página de descargas e instrucciones: <https://musebyxerphy.github.io/>. Con acceso a esa página basta para descargarlos y utilizarlos.
 
+**Sin instalar nada:** md2gcode 2.0.0 también corre directo en el navegador, en <https://musebyxerphy.github.io/app/>. Todo se procesa en tu computadora: tu letra nunca sale de ella.
+
 ## Inicio rápido
 
 1. `python -m md2gcode.cli_realista entrada.md` → PDF con tu letra.
