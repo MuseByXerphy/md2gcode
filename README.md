@@ -228,6 +228,15 @@ La fuente real nunca va a ningún repo: solo la sintética de pruebas (`pruebas/
 - LaTeX no sale: falta matplotlib (`pip install matplotlib`); sin él, las fórmulas se omiten sin romper el documento.
 - GUI no abre: falta tkinter (`sudo apt install python3-tk` en Debian).
 
+## Dudas o errores
+
+Si tienes una duda, si algo no te funciona o si encuentras un error en el
+programa, abre un aviso (issue) en este repositorio:
+https://github.com/MuseByXerphy/md2gcode/issues
+
+Describe qué hiciste, qué esperabas y qué pasó. Así queda registrado y se
+puede corregir.
+
 ## Licencia
 
 MIT.
