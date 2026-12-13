@@ -19,6 +19,12 @@ Flujo:
 1. `python -m md2gcode.cli_realista entrada.md` → PDF con tu letra
 2. `python -m md2gcode.cli_carta out/entrada.pdf -o out/entrada_carta.pdf` → impares/pares en Carta
 
+Cualquier persona puede usar este proyecto y los demás de la familia
+(el puente ESP32-plotter y el expansor de glifos): la página con los
+enlaces de descarga e instrucciones está en
+https://musebyxerphy.github.io/ — con acceso a esa página basta para
+descargarlos y utilizarlos.
+
 ## Instalación
 
 Python 3.12 o mayor.
@@ -490,7 +496,7 @@ disponible y funcionando: Markdown → PDF con tu letra / G-code, como
 se describe arriba.
 
 El firmware del plotter vive en su propio repo (proyecto separado):
-https://github.com/MuseByXerphy/esp32-plotter-bridge (privado).
+https://github.com/MuseByXerphy/esp32-plotter-bridge (público).
 
 ## Ampliar tu letra: expansor de glifos
 
