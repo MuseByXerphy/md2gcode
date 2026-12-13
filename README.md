@@ -237,6 +237,13 @@ https://github.com/MuseByXerphy/md2gcode/issues
 Describe qué hiciste, qué esperabas y qué pasó. Así queda registrado y se
 puede corregir.
 
+## Hazlo crecer
+
+Si modificas el programa, le añades una integración nueva o corriges algo,
+no dudes en subirlo al repositorio principal con un pull request. El punto
+es que esto vaya creciendo entre todos. Si no sabes si tu cambio encaja,
+abre primero un aviso (issue) y lo platicamos.
+
 ## Licencia
 
 MIT.
