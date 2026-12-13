@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import argparse
 
-from . import config
+from . import __version__, config
 from .api import convert
 from .jitter import HumanJitterConfig
 from .pen import RealisticPDFWriter
@@ -38,6 +38,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description="Genera el PDF con mi-letra lo más parecido a escritura real con pluma.",
     )
+    ap.add_argument("--version", action="version",
+                    version=f"md2gcode {__version__}",
+                    help="Muestra la versión del programa y sale")
     ap.add_argument("input")
     ap.add_argument("--output-dir", default="out")
     ap.add_argument("--bloques-cero", type=int, default=0,
