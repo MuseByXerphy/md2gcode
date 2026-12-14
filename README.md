@@ -192,19 +192,33 @@ pruebas/
 requirements.txt  dependencias con versiones fijadas
 ```
 
+
+## Ejecutables y aviso de actualización
+
+Hay ejecutables para Windows y Linux en la Release v2.1.0:
+https://github.com/MuseByXerphy/md2gcode/releases/tag/v2.1.0
+Descarga `md2gcode-windows.exe` o `md2gcode-linux`. Sin argumentos abre la
+interfaz gráfica; con argumentos ejecuta la CLI principal. No incluye
+`cli_realista` ni `cli_carta`: para esos usa el código fuente.
+
+Al arrancar, el programa consulta GitHub para ver si hay una versión más
+reciente y avisa en la consola con el enlace de descarga. Si no hay internet,
+falla en silencio y el programa sigue. Para apagar el aviso usa
+`--sin-aviso-actualizacion` o la variable `MD2GCODE_SIN_AVISO=1`.
+
 ## Tests del proyecto
 
-Los archivos de pruebas contienen 93 tests: 74 de la base, 11 de ecuaciones, 7 de registro de impresión y 1 de reinicio del cursor en el límite de página. Para ejecutarlos:
+Los archivos de pruebas contienen 107 tests: 74 de la base, 11 de ecuaciones, 7 de registro de impresión, 1 de reinicio del cursor en el límite de página, 12 del aviso de actualización y 2 de la caché de fuente. Para ejecutarlos:
 
 ```
 python -m unittest discover -s pruebas -v
 ```
 
-El criterio de aceptación es que los 93 terminen sin fallos (exit 0).
+El criterio de aceptación es que los 107 terminen sin fallos (exit 0).
 
 ## Privacidad
 
-Tu letra es dato personal. En este paquete no hay letra real de nadie: las pruebas usan solo la fuente sintética (3 glifos de líneas rectas). No subas a Git `mi_letra.json`, escaneos ni salidas: el `.gitignore` ya los excluye (`/mi_letra.json`, `/mi_letra*.json`, `/escaneo*`, `/plantilla.*`).
+La única consulta de red es el aviso de actualización a GitHub al arrancar; se apaga con `--sin-aviso-actualizacion` o `MD2GCODE_SIN_AVISO=1`. Tu letra es dato personal. En este paquete no hay letra real de nadie: las pruebas usan solo la fuente sintética (3 glifos de líneas rectas). No subas a Git `mi_letra.json`, escaneos ni salidas: el `.gitignore` ya los excluye (`/mi_letra.json`, `/mi_letra*.json`, `/escaneo*`, `/plantilla.*`).
 
 ## Integración con el panel ESP32 (próximamente)
 
@@ -227,7 +241,7 @@ La fuente real nunca va a ningún repo: solo la sintética de pruebas (`pruebas/
 - `No encuentro 'mi_letra.json'`: cae a `sans` con aviso. Pon el JSON junto al paquete, en la carpeta actual, o pasa `--font-path`.
 - El PDF sale con trazo fino y recto: estás usando el CLI del motor (`python -m md2gcode`); el trazo realista es `cli_realista`.
 - `BLANCO16` se imprime como texto: en el CLI del motor falta `--blank`; en `cli_realista` siempre está activo. `BLANCO16.5` se imprime como texto siempre: BLANCO solo acepta enteros.
-- LaTeX no sale: falta matplotlib (`pip install matplotlib`); sin él, las fórmulas se omiten sin romper el documento.
+- LaTeX no sale: falta matplotlib. `requirements.txt` ya lo instala; si instalaste solo lo mínimo, haz `pip install matplotlib`. Sin él, las fórmulas se omiten sin romper el documento.
 - GUI no abre: falta tkinter (`sudo apt install python3-tk` en Debian).
 
 ## Dudas o errores

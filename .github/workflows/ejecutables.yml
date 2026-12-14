@@ -56,6 +56,21 @@ jobs:
             lanzador.py
           ls -la dist
 
+      - name: Prueba de humo
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            BIN="dist/md2gcode-windows.exe"
+          else
+            BIN="dist/md2gcode-linux"
+          fi
+          "$BIN" --version
+          TMP="$(mktemp -d)"
+          printf '# Prueba\n\nHola mundo.\n' > "$TMP/prueba.md"
+          "$BIN" "$TMP/prueba.md" --output-dir "$TMP/salida" --sin-aviso-actualizacion
+          ls "$TMP/salida"
+          test -n "$(ls "$TMP/salida"/*.gcode)"
+
       - name: Subir ejecutable a la Release
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2

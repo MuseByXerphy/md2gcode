@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import dataclasses
+import hashlib
 import json
 import math
 import unicodedata
@@ -45,7 +46,7 @@ def list_fonts():
     print()
 
 
-_CUSTOM_FONT_CACHE: Dict[str, Optional[dict]] = {}
+_CUSTOM_FONT_CACHE: Dict[Tuple[str, str], dict] = {}
 _CUSTOM_ALIASES = {ord(k): v for k, v in {
     "\u201c": '"', "\u201d": '"', "\u00ab": '"', "\u00bb": '"', "\u2018": "'",
     "\u2019": "'", "\u00b4": "'", "`": "'", "\u2013": "-", "\u2014": "-",
@@ -54,27 +55,28 @@ _CUSTOM_ALIASES = {ord(k): v for k, v in {
 
 
 def _load_custom_font(fname: str) -> Optional[dict]:
-    if fname in _CUSTOM_FONT_CACHE:
-        return _CUSTOM_FONT_CACHE[fname]
     p0 = Path(fname)
     cands = [p0] if p0.is_absolute() else [Path(__file__).resolve().parent / fname,
                                             Path.cwd() / fname]
-    data = None
     for p in cands:
         if p.is_file():
             try:
-                data = json.loads(p.read_text(encoding="utf-8"))
+                ruta = p.resolve()
+                contenido = ruta.read_bytes()
+                digest = hashlib.sha256(contenido).hexdigest()
+                cache_key = (str(ruta), digest)
+                if cache_key in _CUSTOM_FONT_CACHE:
+                    return _CUSTOM_FONT_CACHE[cache_key]
+                data = json.loads(contenido.decode("utf-8"))
                 if "glyphs" not in data:
                     raise ValueError("JSON sin clave 'glyphs'")
-                break
+                _CUSTOM_FONT_CACHE[cache_key] = data
+                return data
             except Exception as e:
                 print(f"[!] No se pudo leer la fuente {p}: {e}")
-                data = None
-    if data is None:
-        print(f"[!] No encuentro '{fname}' (junto a md2gcode.py ni en la carpeta actual).\n"
-              f"    Se usa la fuente 'sans' de respaldo. Genéralo con scan_to_font.py.")
-    _CUSTOM_FONT_CACHE[fname] = data
-    return data
+    print(f"[!] No encuentro '{fname}' (junto a md2gcode.py ni en la carpeta actual).\n"
+          f"    Se usa la fuente 'sans' de respaldo. Genéralo con scan_to_font.py.")
+    return None
 
 
 class TextEngine:
