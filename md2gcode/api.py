@@ -1,23 +1,143 @@
-"""API pública: render_pages, convert, render_fields, convert_fields. (Extraído de md2gcode.py; la lógica no cambia.)"""
+"""API pública: render_pages, convert, render_fields, convert_fields. (Extraído de md2gcode.py; la lógica no cambia.)
+
+Regla v2 (encargo 2026-12-14):
+  - Las fórmulas se dibujan con los glifos del usuario (latex.py/ecuaciones.py).
+  - Antes de renderizar, se comprueban faltantes de glifos en TODO el texto
+    y las fórmulas LaTeX (incluidos los símbolos estructurales '─' y '√').
+  - Si hay faltantes: se genera la plantilla SOLO con los faltantes y se
+    ABORTA con `FaltantesError`. El documento final NO se genera.
+
+Puntos de entrada para la comprobación:
+  - `preparar_documento(textos, eng, ruta_plantilla)` → None si todo OK;
+    lanza `FaltantesError` (plantilla ya escrita) si faltan glifos.
+  - `ejecutar_con_faltantes(func, textos, eng, ruta_plantilla)` → ejecuta
+    `func()` solo si no faltan glifos; si faltan, imprime `[ABORTADO]` y
+    devuelve None sin llamar a `func`.
+  - `render_pages` / `render_fields` / `convert` / `convert_fields` llaman
+    internamente a `preparar_documento` antes de renderizar.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 import re
+import sys
 import warnings
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from . import config
+from . import faltantes as _fal
 from .config import _configure_page
 from .fields import _apply_row_to_fields, _read_csv_rows, field_to_segments, load_fields_file
 from .fonts import DEFAULT_FONT, FONTS, TextEngine
 from .jitter import HumanJitterConfig
-from .latex import _HAS_MPL
+from .latex import _HAS_MPL, split_latex
 from .layout import Layout
 from .markdown import parse_md
 from .model import Segment
 from .optimize import process_segments
 from .writers import GCodeWriter, PDFWriter, _HAS_REPORTLAB
+
+
+# ── Faltantes de glifos (regla v2) ───────────────────────────────────────────
+
+class FaltantesError(RuntimeError):
+    """Se lanza cuando faltan glifos en la fuente del usuario.
+
+    La plantilla SOLO con los faltantes ya está escrita en
+    `self.ruta_plantilla`; `self.faltantes` lista los caracteres/símbolos
+    que faltan (incluidos '─' y '√' si aplica). El pipeline debe abortar y
+    NO generar el documento final.
+    """
+
+    def __init__(self, faltantes: List[str], ruta_plantilla: str):
+        self.faltantes = list(faltantes)
+        self.ruta_plantilla = ruta_plantilla
+        super().__init__(
+            f"Faltan {len(self.faltantes)} glifo(s) en la fuente: "
+            f"{''.join(self.faltantes)!r}. Plantilla: {ruta_plantilla}"
+        )
+
+
+def recolectar_fragmentos(textos: Iterable[str]) -> List[Tuple[str, bool]]:
+    """Convierte una lista de textos (con posibles $...$) en fragmentos
+    [(texto, es_latex), ...] para `faltantes.comprobar_documento`."""
+    frags: List[Tuple[str, bool]] = []
+    for t in textos:
+        if t is None:
+            continue
+        frags.extend(split_latex(t))
+    return frags
+
+
+def preparar_documento(textos: Iterable[str],
+                       eng: "TextEngine",
+                       ruta_plantilla: str,
+                       salida=sys.stderr) -> None:
+    """Comprueba faltantes de un documento completo.
+
+    - Si NO hay faltantes: devuelve None (el pipeline puede renderizar).
+    - Si hay faltantes: genera la plantilla SOLO con los faltantes, imprime
+      el mensaje claro al usuario y lanza `FaltantesError` (el pipeline
+      debe abortar y NO generar el documento final).
+
+    Solo aplica si `eng` tiene una fuente personalizada cargada
+    (`eng._custom is not None`). Con fuentes Hershey (sin JSON propio) no
+    hay "faltantes" que pedir: se devuelve None.
+
+    Uso típico en el pipeline:
+
+        from md2gcode.api import preparar_documento, FaltantesError
+        try:
+            preparar_documento(textos, eng, "plantilla_faltantes.json")
+        except FaltantesError as e:
+            print(e)          # plantilla ya generada en e.ruta_plantilla
+            return            # NO renderizar
+        generar_documento(...)
+    """
+    fuente = getattr(eng, "_custom", None)
+    if fuente is None:
+        return None
+    frags = recolectar_fragmentos(textos)
+    faltan = _fal.comprobar_documento(frags, fuente, ruta_plantilla,
+                                      fuente_ref=fuente, salida=salida)
+    if faltan:
+        raise FaltantesError(faltan, ruta_plantilla)
+    return None
+
+
+def ejecutar_con_faltantes(func: Callable[[], object],
+                           textos: Iterable[str],
+                           eng: "TextEngine",
+                           ruta_plantilla: str,
+                           salida=sys.stderr):
+    """Ejecuta `func()` solo si no faltan glifos. Si faltan, genera la
+    plantilla, imprime `[ABORTADO]` y devuelve None sin llamar a `func`.
+
+    Azúcar sobre `preparar_documento` para pipelines existentes:
+
+        ejecutar_con_faltantes(
+            lambda: generar_documento(..., eng=eng),
+            textos=[pagina1, pagina2, ...],
+            eng=eng,
+            ruta_plantilla="plantilla_faltantes.json",
+        )
+    """
+    try:
+        preparar_documento(textos, eng, ruta_plantilla, salida=salida)
+    except FaltantesError as e:
+        print(f"[ABORTADO] {e}", file=salida)
+        return None
+    return func()
+
+
+def _comprobar_faltantes_documento(textos: Iterable[str],
+                                   eng: "TextEngine",
+                                   ruta_plantilla: str,
+                                   salida=sys.stderr) -> None:
+    """Alias interno de `preparar_documento` (conservado por claridad en
+    render_pages/render_fields). Delega en `preparar_documento`."""
+    return preparar_documento(textos, eng, ruta_plantilla, salida=salida)
 
 
 def _resolve_font_key(font_key: str) -> str:
@@ -141,6 +261,9 @@ def render_pages(
     pdf_writer_kwargs: Optional[Dict] = None,
     strict_font: bool = False,            # B6: fallar si la fuente pedida no cargó
     ecuaciones_manuscritas: bool = False, # R2: compositor manuscrito opt-in
+    # Regla v2 (faltantes de glifos):
+    ruta_plantilla: Optional[str] = None, # dónde escribir la plantilla si faltan glifos
+    comprobar_faltantes: bool = True,     # False = omite la comprobación (tests/retrocompat)
 ) -> List:
     """
     Núcleo de la conversión, sin tocar disco: toma texto Markdown ya leído
@@ -157,6 +280,12 @@ def render_pages(
     una fuente desconocida avisa con warnings.warn y usa 'sans'.
     Con strict_font=True, una fuente personalizada que no cargó lanza
     ValueError en vez de caer a 'sans'.
+
+    Regla v2: si `comprobar_faltantes=True` (default) y la fuente cargada
+    es personalizada (`eng._custom is not None`), se llama a
+    `preparar_documento` sobre TODO `md_text` antes de construir el
+    layout. Si faltan glifos (incluidos '─' y '√'), se genera la plantilla
+    y se lanza `FaltantesError`: no se renderiza nada.
     """
     _configure_page(orientation)
     output_format = _validate_output_format(output_format)
@@ -168,6 +297,12 @@ def render_pages(
 
     eng    = TextEngine(font_key, jitter=jitter_cfg, font_path=font_path)
     _check_strict_font(font_key, font_path, eng, strict_font)
+
+    # ── Regla v2: comprobar faltantes ANTES de renderizar ────────────────
+    if comprobar_faltantes:
+        ruta_pl = ruta_plantilla or "plantilla_faltantes.json"
+        preparar_documento([md_text], eng, ruta_pl)
+
     layout = Layout(eng, merge_gap=merge_gap, output_format=output_format,
                     natural_inicio=natural_inicio, natural_resto=natural_resto,
                     bloques_cero=bloques_cero,
@@ -196,10 +331,18 @@ def convert(
     strict_font: bool = False,            # B6: fallar si la fuente pedida no cargó
     encoding_errors: str = "strict",      # B5: UTF-8 estricto por defecto
     ecuaciones_manuscritas: bool = False, # R2: compositor manuscrito opt-in
+    # Regla v2 (faltantes de glifos):
+    ruta_plantilla: Optional[str] = None, # None = out_dir / "plantilla_faltantes.json"
+    comprobar_faltantes: bool = True,     # False = omite la comprobación
 ) -> List[Path]:
     """Convierte un .md a .gcode/.pdf. Con verbose=False (por defecto) no
     imprime nada; la CLI pasa verbose=True. Un formato desconocido lanza
-    ValueError; una fuente desconocida avisa y usa 'sans'."""
+    ValueError; una fuente desconocida avisa y usa 'sans'.
+
+    Regla v2: si faltan glifos en la fuente personalizada, se genera la
+    plantilla (por defecto en `out_dir/plantilla_faltantes.json`) y se
+    lanza `FaltantesError`; NO se escriben .gcode/.pdf.
+    """
     src = Path(md_path)
     if not src.exists():
         raise FileNotFoundError(f"No existe: {src}")
@@ -224,17 +367,28 @@ def convert(
             f"para tolerar bytes inválidos.") from exc
     jitter_cfg  = human_jitter if human_jitter is not None else HumanJitterConfig(enabled=False)
 
-    pages = render_pages(
-        md_text, font_key=font_key, merge_gap=merge_gap,
-        orientation=orientation, human_jitter=jitter_cfg,
-        output_format=output_format, font_path=font_path,
-        blank_blocks=blank_blocks,
-        natural_inicio=natural_inicio, natural_resto=natural_resto,
-        bloques_cero=bloques_cero,
-        pdf_writer_cls=pdf_writer_cls, pdf_writer_kwargs=pdf_writer_kwargs,
-        strict_font=strict_font,
-        ecuaciones_manuscritas=ecuaciones_manuscritas,
-    )
+    # Plantilla de faltantes: por defecto junto a los .gcode/.pdf.
+    ruta_pl = ruta_plantilla or str(out_dir / "plantilla_faltantes.json")
+
+    try:
+        pages = render_pages(
+            md_text, font_key=font_key, merge_gap=merge_gap,
+            orientation=orientation, human_jitter=jitter_cfg,
+            output_format=output_format, font_path=font_path,
+            blank_blocks=blank_blocks,
+            natural_inicio=natural_inicio, natural_resto=natural_resto,
+            bloques_cero=bloques_cero,
+            pdf_writer_cls=pdf_writer_cls, pdf_writer_kwargs=pdf_writer_kwargs,
+            strict_font=strict_font,
+            ecuaciones_manuscritas=ecuaciones_manuscritas,
+            ruta_plantilla=ruta_pl,
+            comprobar_faltantes=comprobar_faltantes,
+        )
+    except FaltantesError as exc:
+        if verbose:
+            print(f"\n[ABORTADO] {exc}", file=sys.stderr)
+            print(f"      → Plantilla: {exc.ruta_plantilla}", file=sys.stderr)
+        raise
 
     produced: List[Path] = []
     total_downs: Optional[int] = None
@@ -264,7 +418,7 @@ def convert(
         print(f"      Fuente       : {font_label}")
         print(f"      Formato      : {output_format}")
         print(f"      Orientación  : {orientation}  ({config.AREA_W:.0f}×{config.AREA_H:.0f} mm)")
-        print(f"      LaTeX        : {'sí (matplotlib)' if _HAS_MPL else 'no (instala matplotlib)'}")
+        print(f"      LaTeX        : {'glifos del usuario' if getattr(eng, '_custom', None) is not None else ('sí (matplotlib)' if _HAS_MPL else 'no (instala matplotlib)')}")
         print(f"      Páginas      : {len(produced)}")
         print(f"      Carpeta      : {out_dir}/")
         if total_downs is not None:
@@ -293,6 +447,9 @@ def render_fields(
     output_format: str  = "gcode",
     font_path:    Optional[str] = None,
     strict_font: bool = False,
+    # Regla v2 (faltantes de glifos):
+    ruta_plantilla: Optional[str] = None,
+    comprobar_faltantes: bool = True,
 ) -> List:
     """
     Núcleo del modo "por coordenadas": sin tocar disco y sin pasar por
@@ -304,6 +461,11 @@ def render_fields(
     Es la contraparte de render_pages() para el caso en que no hay un
     documento que fluya, solo un conjunto de datos que hay que colocar
     sobre un formulario o formato ya impreso en papel.
+
+    Regla v2: si `comprobar_faltantes=True` y la fuente es personalizada,
+    se llama a `preparar_documento` sobre los textos de los campos antes
+    de renderizar; si faltan, se genera la plantilla y se lanza
+    `FaltantesError`.
     """
     _configure_page(orientation)
     output_format = _validate_output_format(output_format)
@@ -311,6 +473,12 @@ def render_fields(
     jitter_cfg = human_jitter if human_jitter is not None else HumanJitterConfig(enabled=False)
     eng = TextEngine(font_key, jitter=jitter_cfg, font_path=font_path)
     _check_strict_font(font_key, font_path, eng, strict_font)
+
+    # ── Regla v2: comprobar faltantes ANTES de renderizar ────────────────
+    if comprobar_faltantes:
+        textos = [str(f.get("text", "")) for f in fields]
+        ruta_pl = ruta_plantilla or "plantilla_faltantes.json"
+        preparar_documento(textos, eng, ruta_pl)
 
     segs: List[Segment] = []
     for f in fields:
@@ -347,6 +515,9 @@ def convert_fields(
     font_path:    Optional[str] = None,
     verbose: bool = False,
     strict_font: bool = False,
+    # Regla v2 (faltantes de glifos):
+    ruta_plantilla: Optional[str] = None, # None = out_dir / "plantilla_faltantes.json"
+    comprobar_faltantes: bool = True,
 ) -> List[Path]:
     """
     Convierte un archivo de "campos de formulario" (plantilla de
@@ -359,6 +530,11 @@ def convert_fields(
       CSV, sustituyendo marcadores {columna} en los textos de la
       plantilla. Pensado para rellenar el mismo formulario muchas veces
       con datos distintos (nombres, fechas, folios...).
+
+    Regla v2: si faltan glifos en la fuente personalizada (en los textos
+    ya sustituidos de la primera fila / plantilla), se genera la plantilla
+    (por defecto en `out_dir/plantilla_faltantes.json`) y se lanza
+    `FaltantesError`; no se escribe ningún .gcode/.pdf.
     """
     src = Path(fields_path)
     if not src.exists():
@@ -392,14 +568,25 @@ def convert_fields(
     ext   = "pdf" if output_format == "pdf" else "gcode"
     produced: List[Path] = []
 
+    # Plantilla de faltantes: por defecto junto a los .gcode/.pdf.
+    ruta_pl = ruta_plantilla or str(out_dir / "plantilla_faltantes.json")
+
     for i, row in enumerate(rows, 1):
         fields = _apply_row_to_fields(template_fields, row) if row is not None else template_fields
-        pages = render_fields(
-            fields, font_key=font_key, merge_gap=merge_gap,
-            orientation=orientation, human_jitter=jitter_cfg,
-            output_format=output_format, font_path=font_path,
-            strict_font=strict_font,
-        )
+        try:
+            pages = render_fields(
+                fields, font_key=font_key, merge_gap=merge_gap,
+                orientation=orientation, human_jitter=jitter_cfg,
+                output_format=output_format, font_path=font_path,
+                strict_font=strict_font,
+                ruta_plantilla=ruta_pl,
+                comprobar_faltantes=comprobar_faltantes,
+            )
+        except FaltantesError as exc:
+            if verbose:
+                print(f"\n[ABORTADO] {exc}", file=sys.stderr)
+                print(f"      → Plantilla: {exc.ruta_plantilla}", file=sys.stderr)
+            raise
         content = pages[0] if pages else (b"" if output_format == "pdf" else "")
         name   = f"{src.stem}_{i:03d}.{ext}" if multi else f"{src.stem}.{ext}"
         target = out_dir / name

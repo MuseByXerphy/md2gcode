@@ -20,6 +20,11 @@ from .writers import GCodeWriter, PDFWriter, _HAS_REPORTLAB, _PDFCanvas, _PDF_MM
 
 
 REGLADO_TOL_BORDE_MM = 0.1
+# Cuánto puede bajar la tinta del borde de la página (ruido de calibración).
+REGLADO_TOL_PIE_MM = 0.2
+# Aire sobre el primer renglón para paréntesis, acentos y ascendentes.
+REGLADO_HOLGURA_SUP_MM = 2.0
+_SIN_LIMITE_MM = 1.0e6
 
 
 def _altura_necesaria_reglado(cfg, cap_max: float, margen_inf: float) -> float:
@@ -91,7 +96,6 @@ class Layout:
         self._flush_count = 0
         self._pdf_canvas  = None
         self._pdf_buf     = None
-        self._pdf_alto    = None
         if reglado_cfg is not None and not isinstance(reglado_cfg, _reglado.ConfigReglado):
             raise TypeError(
                 "reglado_cfg debe ser reglado.ConfigReglado o None "
@@ -113,13 +117,18 @@ class Layout:
         self.reglado_renglones_omitidos: int = 0
         self._cy_max: float = config.CY1
         self._cy_max_planificado: float = config.CY1
+        self._cy_max_base: float = config.CY1
         self._avisado_segments_alto = False
+        # True mientras se mide un renglón: se dibuja sin recorte vertical.
+        self._sin_recorte = False
+        self._reglado_segs: List[Segment] = []
 
     # ── planificación ─────────────────────────────────────────────────────────
     def _planificar_altura(self, blocks: List[Block]) -> None:
         if self._reglado_cfg is None:
             self._cy_max = config.CY1
             self._cy_max_planificado = config.CY1
+            self._cy_max_base = config.CY1
             return
         cap_max = max(float(v) for v in config.CAP_H.values())
         for b in blocks:
@@ -128,14 +137,19 @@ class Layout:
         alto = _altura_necesaria_reglado(self._reglado_cfg, cap_max,
                                          self._reglado_margen_inf)
         alto = max(float(config.CY1), alto)
-        self._cy_max = alto
         self._cy_max_planificado = alto
+        tope = float(self._reglado_cfg.alto_hoja_mm) - self._reglado_margen_inf
+        self._cy_max_base = max(float(config.CY1),
+                                min(alto + REGLADO_HOLGURA_SUP_MM, tope))
+        self._cy_max = self._cy_max_base
 
     def _segments_texto(self, text: str, cap_h: float, x: float, y_top: float,
                         align: str = "left", cell_w: float = 0.0) -> List[Segment]:
         alto = max(float(config.AREA_H), float(self._cy_max))
         min_y = float(config.CY0) - (float(self._reglado_margen_inf)
                                      if self._reglado_cfg is not None else 0.0)
+        if self._sin_recorte:
+            alto, min_y = _SIN_LIMITE_MM, -_SIN_LIMITE_MM
         kw = {}
         if _firma_acepta(self.eng.segments, "alto_pagina_mm"):
             kw["alto_pagina_mm"] = alto
@@ -175,9 +189,26 @@ class Layout:
             self._reglado_cursor.reiniciar()
             self._reglado_ultima_y = None
 
-    def _posicionar_en_renglon(self, cap_h: float) -> Optional[float]:
+    def _reglado_omitir(self) -> None:
+        self.reglado_renglones_omitidos += 1
+        if self.reglado_renglones_omitidos == 1:
+            warnings.warn(
+                "reglado: hay renglones que no caben completos en la hoja; "
+                "esos renglones no se escriben.",
+                stacklevel=3)
+
+    def _posicionar_en_renglon(self, cap_h: float, dibujar=None) -> Optional[float]:
+        """Y de página del siguiente renglón donde la línea cabe COMPLETA.
+
+        `dibujar(y)` devuelve los trazos de la línea apoyada en `y`; se miden
+        sin recorte y quedan en `self._reglado_segs`. Si la tinta baja del
+        borde, la línea pasa entera a la página siguiente. Si se sale por
+        arriba de la hoja, pasa al renglón siguiente. None = no cabe en
+        ningún renglón.
+        """
         if self._reglado_cursor is None:
             return None
+        tope = float(self._reglado_cfg.alto_hoja_mm) - self._reglado_margen_inf
         reinicios = 0
         while True:
             if self._reglado_reinicio_pendiente:
@@ -185,40 +216,46 @@ class Layout:
                 self._reglado_reinicio_pendiente = False
             y_hoja = self._reglado_y_siguiente()
             y = None if y_hoja is None else y_hoja - self._reglado_margen_inf
-            if y is None or (y < config.CY0 - REGLADO_TOL_BORDE_MM and y_hoja < 0.0):
-                if reinicios >= 1:
+            segs: List[Segment] = []
+            cabe_al_pie = y is not None and y >= -REGLADO_TOL_PIE_MM
+            if cabe_al_pie:
+                if dibujar is not None:
+                    self._sin_recorte = True
+                    try:
+                        segs = dibujar(y)
+                    finally:
+                        self._sin_recorte = False
+                ys = [py for s in segs for _, py in s.pts]
+                cabe_al_pie = min(ys, default=y) >= -REGLADO_TOL_PIE_MM
+            if not cabe_al_pie:
+                pagina_nueva = (not self._segs
+                                and self._reglado_cursor.renglon_actual == 0)
+                if reinicios >= 1 or pagina_nueva:
+                    self._reglado_omitir()
                     return None
                 self._flush(self._font_name)
                 reinicios += 1
                 continue
-            if y + cap_h > self._cy_max + REGLADO_TOL_BORDE_MM:
-                tope_fisico = float(self._reglado_cfg.alto_hoja_mm) - self._reglado_margen_inf
-                if y + cap_h <= tope_fisico + REGLADO_TOL_BORDE_MM:
-                    self._cy_max = max(self._cy_max, y + cap_h)
-                else:
-                    self.reglado_renglones_omitidos += 1
-                    if self.reglado_renglones_omitidos == 1:
-                        warnings.warn(
-                            "reglado: hay renglones que no caben ni en la hoja "
-                            "física (alto_hoja_mm - margen inferior); esos "
-                            "renglones no se escriben.",
-                            stacklevel=2)
-                    self._reglado_avanzar()
-                    continue
+            arriba = max(ys + [y + cap_h])
+            if arriba > tope + REGLADO_TOL_BORDE_MM:
+                self._reglado_omitir()
+                self._reglado_avanzar()
+                continue
+            self._cy_max = max(self._cy_max, arriba)
+            self._reglado_segs = segs
             self._reglado_ultima_y = y
             return y
 
     # ── control de página ─────────────────────────────────────────────────────
     def _crear_canvas_pdf(self, alto_mm: float) -> None:
-        if self._pdf_canvas is not None and self._pdf_alto == alto_mm:
-            return
         if self._pdf_canvas is not None:
-            self._pdf_canvas.showPage()
+            # No crear otro lienzo aunque cambie el alto: se perderían las
+            # páginas anteriores.
+            return
         self._pdf_buf    = io.BytesIO()
         self._pdf_canvas = _PDFCanvas(
             self._pdf_buf, pagesize=(config.AREA_W * _PDF_MM, alto_mm * _PDF_MM),
         )
-        self._pdf_alto = alto_mm
 
     def _flush(self, font_name: str):
         segs = process_segments(self._segs, self.merge_gap)
@@ -250,7 +287,7 @@ class Layout:
         self._flush_count += 1
         self._segs     = []
         self._page_num += 1
-        self._cy_max    = self._cy_max_planificado
+        self._cy_max    = self._cy_max_base
         self._cy        = self._cy_max
         # TAREA C: el flush puede ser el último de run(). No reiniciar aquí:
         # dejar el cursor observable y aplazar el reinicio hasta que se vaya
@@ -284,33 +321,41 @@ class Layout:
         if not has_latex:
             lines = self.eng.wrap(text.split(), config.CW - indent, cap)
             for line_words in lines:
+                linea = " ".join(line_words)
                 if self._reglado_activo():
-                    y_reg = self._posicionar_en_renglon(cap)
+                    y_reg = self._posicionar_en_renglon(
+                        cap, lambda y: self._segments_texto(
+                            linea, cap, config.CX0 + indent, y + cap))
                     if y_reg is not None:
-                        self._add(self._segments_texto(
-                            " ".join(line_words), cap,
-                            config.CX0 + indent, y_reg + cap,
-                        ))
+                        self._add(self._reglado_segs)
                         self._reglado_avanzar()
                         self._cy = y_reg
                         self._advance(lh)
-                        continue
+                    continue
                 if not self._fits(lh):
                     self._flush(self._font_name)
                 self._add(self._segments_texto(
-                    " ".join(line_words), cap, config.CX0 + indent, self._cy))
+                    linea, cap, config.CX0 + indent, self._cy))
                 self._advance(lh)
             return
 
         if self._reglado_activo():
-            y_reg = self._posicionar_en_renglon(cap)
+            def dibujar(y):
+                pagina, self._segs = self._segs, []
+                try:
+                    self._render_latex_line(fragments, cap, indent, y + cap,
+                                            avanzar_flujo=False)
+                    return self._segs
+                finally:
+                    self._segs = pagina
+
+            y_reg = self._posicionar_en_renglon(cap, dibujar)
             if y_reg is not None:
-                self._render_latex_line(fragments, cap, indent, y_reg + cap,
-                                        avanzar_flujo=False)
+                self._add(self._reglado_segs)
                 self._reglado_avanzar()
                 self._cy = y_reg
                 self._advance(lh)
-                return
+            return
         if not self._fits(lh):
             self._flush(self._font_name)
         self._render_latex_line(fragments, cap, indent, self._cy)
@@ -326,6 +371,8 @@ class Layout:
         cur_x = config.CX0 + indent
         y = y_top
         lh = self.eng.line_h(cap)
+        lim = ({"y_min": -_SIN_LIMITE_MM, "y_max": _SIN_LIMITE_MM}
+               if self._sin_recorte else {})
 
         for frag, is_lat in fragments:
             frag = frag.strip()
@@ -371,11 +418,11 @@ class Layout:
                     y_base = y - lh * 1.8
                     if self.ecuaciones_manuscritas:
                         expr_segs = latex_to_segments(
-                            frag, cap * 1.6, config.CX0, y_base, eng=self.eng
+                            frag, cap * 1.6, config.CX0, y_base, eng=self.eng, **lim
                         )
                     else:
                         expr_segs = latex_to_segments(
-                            frag, cap * 1.6, config.CX0, y_base
+                            frag, cap * 1.6, config.CX0, y_base, **lim
                         )
                     self._add(expr_segs)
 
@@ -388,11 +435,11 @@ class Layout:
                 else:
                     if self.ecuaciones_manuscritas:
                         expr_segs = latex_to_segments(
-                            frag, cap, cur_x, y - cap, eng=self.eng
+                            frag, cap, cur_x, y - cap, eng=self.eng, **lim
                         )
                         w = latex_width_mm(frag, cap, eng=self.eng)
                     else:
-                        expr_segs = latex_to_segments(frag, cap, cur_x, y - cap)
+                        expr_segs = latex_to_segments(frag, cap, cur_x, y - cap, **lim)
                         w = latex_width_mm(frag, cap)
                     self._add(expr_segs)
                     cur_x += w + self.eng.space_w(cap)

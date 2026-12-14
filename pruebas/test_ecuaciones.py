@@ -49,16 +49,30 @@ class TestEcuaciones(unittest.TestCase):
 
     def test_fallback(self):
         c = componer("\\unknownmacro", 5.0, self.eng)
-        # No debe lanzar; puede ser caja vacía si no hay matplotlib
+        # No debe lanzar; con Hershey sin glifo para la macro, caja vacía.
         self.assertGreaterEqual(c.ancho, 0)
-        # El contrato de latex.py es independiente del opt-in: sin
-        # matplotlib las expresiones se omiten, aunque se pase un motor.
+
+        # Contrato nuevo (regla v2):
+        #  1) Con `eng`, el render usa glifos del motor y NO depende de matplotlib.
+        #  2) Sin `eng`, no hay fuente del usuario para la letra → [].
+        #  3) El fallback raster heredado (`latex_to_segments_legacy`) SÍ depende
+        #     de matplotlib: con _HAS_MPL=False devuelve [].
         from unittest.mock import patch
+
+        # (1) Con eng: _HAS_MPL=False NO impide el render con glifos.
         with patch.object(latex, "_HAS_MPL", False):
-            self.assertEqual(latex.latex_to_segments("$x$", 5.0, 10.0, 20.0,
-                                                     eng=self.eng), [])
-            self.assertEqual(latex.latex_width_mm("$x$", 5.0,
-                                                  eng=self.eng), 0.0)
+            segs = latex.latex_to_segments("$x$", 5.0, 10.0, 20.0, eng=self.eng)
+            self.assertGreater(len(segs), 0,
+                               "con eng debe renderizar con glifos aunque no haya matplotlib")
+            self.assertGreater(latex.latex_width_mm("$x$", 5.0, eng=self.eng), 0.0)
+
+        # (2) Sin eng: no hay fuente del usuario → no dibuja.
+        self.assertEqual(latex.latex_to_segments("$x$", 5.0, 10.0, 20.0), [])
+
+        # (3) Fallback raster heredado: sin matplotlib devuelve [].
+        with patch.object(latex, "_HAS_MPL", False):
+            self.assertEqual(
+                latex.latex_to_segments_legacy("$x$", 5.0, 10.0, 20.0), [])
 
     def test_medidas_caja(self):
         w, asc, desc = medir("\\frac{a}{b}", 5.0, self.eng)
