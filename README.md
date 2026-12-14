@@ -208,17 +208,17 @@ Tu letra es dato personal. En este paquete no hay letra real de nadie: las prueb
 
 ## Integración con el panel ESP32 (próximamente)
 
-Estamos trabajando en la integración con el panel del plotter ESP32: poder ajustar los parámetros de md2gcode desde el panel web y mandar el documento a trazar sin tocar la computadora. Pronto estará disponible. Mientras tanto, md2gcode — el núcleo de este repo — está disponible y funcionando: Markdown → PDF con tu letra / G-code, como se describe arriba.
+Estamos trabajando en la integración con el panel del plotter ESP32: poder ajustar los parámetros de md2gcode desde el panel web y mandar el documento a trazar sin tocar la computadora. Pronto estará disponible. Mientras tanto, md2gcode: el núcleo de este repo: está disponible y funcionando: Markdown → PDF con tu letra / G-code, como se describe arriba.
 
 El firmware del plotter vive en su propio repo (proyecto separado): <https://github.com/MuseByXerphy/esp32-plotter-bridge> (público).
 
 ## Ampliar tu letra: expansor de glifos
 
-Para añadir glifos nuevos a `mi_letra.json` (letras, símbolos, griegas…), usa el expansor de letras: <https://github.com/MuseByXerphy/md2gcode-glyphs> (público).
+Para añadir glifos nuevos a `mi_letra.json` (letras, símbolos, griegas...), usa el expansor de letras: <https://github.com/MuseByXerphy/md2gcode-glyphs> (público).
 
-- `generar_plantilla.py` — genera la rejilla manuscrita para escribir los glifos nuevos a mano.
-- `vectorizar_simbolos.py` — vectoriza el escaneo de la rejilla.
-- `fusionar_glifos.py` — fusiona los glifos nuevos en tu fuente.
+- `generar_plantilla.py`: genera la rejilla manuscrita para escribir los glifos nuevos a mano.
+- `vectorizar_simbolos.py`: vectoriza el escaneo de la rejilla.
+- `fusionar_glifos.py`: fusiona los glifos nuevos en tu fuente.
 
 La fuente real nunca va a ningún repo: solo la sintética de pruebas (`pruebas/mi_letra_ejemplo.json`).
 
