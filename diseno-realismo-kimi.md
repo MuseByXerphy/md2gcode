@@ -1,5 +1,0 @@
-# Diseño realismo Kimi (2026-12-14)
-Chat: https://www.kimi.ai/chat/1a275ba9-6cf2-87ba-8000-09ba9ef925fe
-Diagnóstico del código actual: variante por hash de la línea entera (líneas idénticas salen idénticas, el delator más grave), anti-repetición alterna 0/1/0/1 patrón periódico, ruido blanco por letra (letras bailando), jitter por trazo incoherente intra-glifo, sin presión.
-Diseño: clave de ocurrencia (semilla, página, renglón, ocurrencia, carácter) nunca del texto; resampleo por arco N=24, alineación Procrustes, correspondencia de trazos; interpolación t continuo + extrapolación acotada ±0.18; proceso Ornstein-Uhlenbeck anclado a mm de escritura, 3 escalas (25-40 mm, 100-160 mm, deriva por página), estado slant sigma 0.9°, tamaño 1.6%, baseline 0.11 mm, presión/velocidad; deformación local escala ±2.5%, slant ±0.6°, normal suave 0.05-0.11 mm; kerning por pares; presión por pasadas paralelas offset 0.045-0.07 mm; esquinas redondas y hooks según velocidad; contexto palabra/mayúscula/dígito.
-Prueba: 20 páginas, hash único por glifo, distancia RMS mediana ≥0.10 mm, mínimo ≥0.025 mm. Plan 10 pasos, núcleo 1-4+8.
