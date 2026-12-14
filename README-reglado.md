@@ -231,7 +231,7 @@ Al cambiar de página, el cursor de reglado no se reinicia inmediatamente: el re
 
 ## 9. Tests
 
-El repositorio contiene **93 tests**. Para ejecutarlos desde la raíz del repositorio:
+El repositorio contiene **107 tests**. Para ejecutarlos desde la raíz del repositorio:
 
 ```bash
 python -m unittest discover -s pruebas -v
@@ -243,4 +243,4 @@ Los tests y `pruebas/mi_letra_ejemplo.json` usan datos sintéticos. El fixture d
 
 ## 10. Privacidad
 
-Tu letra real **no va en ningún repo**. Los tests usan datos sintéticos y el fixture de fuente incluido es de líneas rectas, sin letra real. No se incorporan correos personales ni una fuente manuscrita privada.
+La única consulta de red es el aviso de actualización a GitHub al arrancar; se apaga con `--sin-aviso-actualizacion` o `MD2GCODE_SIN_AVISO=1`. Tu letra real **no va en ningún repo**. Los tests usan datos sintéticos y el fixture de fuente incluido es de líneas rectas, sin letra real. No se incorporan correos personales ni una fuente manuscrita privada.

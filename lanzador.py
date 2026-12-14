@@ -6,6 +6,8 @@ Con argumentos: delega en md2gcode.cli.main().
 
 import sys
 
+from md2gcode.console import configurar_consola
+
 
 def _gui_disponible():
     try:
@@ -16,6 +18,7 @@ def _gui_disponible():
 
 
 def main():
+    configurar_consola()
     if len(sys.argv) > 1:
         from md2gcode.cli import main as cli_main
         return cli_main()
@@ -27,6 +30,8 @@ def main():
         )
         return 1
 
+    from md2gcode.actualizaciones import avisar_si_hay_actualizacion
+    avisar_si_hay_actualizacion()
     from md2gcode.gui import launch_gui
     launch_gui()
     return 0

@@ -98,6 +98,7 @@ import sys
 
 from . import __version__, config
 from .actualizaciones import avisar_si_hay_actualizacion
+from .console import configurar_consola
 from .ai_prompt import AI_SYSTEM_PROMPT, FIELDS_EXAMPLE
 from .api import convert, convert_fields
 from .fonts import DEFAULT_FONT, FONTS, list_fonts
@@ -107,6 +108,7 @@ from .writers import _HAS_REPORTLAB
 
 
 def main():
+    configurar_consola()
     ap = argparse.ArgumentParser(
         description="Convierte Markdown a G-code para plotter casero.",
         formatter_class=argparse.RawDescriptionHelpFormatter,

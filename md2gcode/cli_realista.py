@@ -29,6 +29,7 @@ import argparse
 
 from . import __version__, config
 from .actualizaciones import avisar_si_hay_actualizacion
+from .console import configurar_consola
 from .api import convert
 from .jitter import HumanJitterConfig
 from .pen import RealisticPDFWriter
@@ -75,6 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> None:
+    configurar_consola()
     ap = build_parser()
     args = ap.parse_args(argv)
     if not getattr(args, "sin_aviso_actualizacion", False):
