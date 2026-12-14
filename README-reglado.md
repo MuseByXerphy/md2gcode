@@ -1,4 +1,4 @@
-# README — Reglado, ecuaciones manuscritas y registro 1:1
+# README: Reglado, ecuaciones manuscritas y registro 1:1
 
 Guía de detalle de `md2gcode` para escribir sobre los renglones físicos de tu libreta, componer ecuaciones con tu propia letra y registrar la impresión 1:1 entre una hoja escaneada y la impresora.
 
@@ -158,10 +158,10 @@ python -m md2gcode.cli_reglado --detectar-reglado hoja.png \
 
 ### Códigos de salida
 
-- `0` — ok
-- `1` — error
-- `2` — rechazo por confianza insuficiente
-- `3` — PDF no soportado
+- `0`: ok
+- `1`: error
+- `2`: rechazo por confianza insuficiente
+- `3`: PDF no soportado
 
 Sin `--reglado` ni `--tipo-hoja`, la CLI delega en `api.convert` con los mismos argumentos que el proyecto ya usaba: el comportamiento es exactamente el actual.
 
