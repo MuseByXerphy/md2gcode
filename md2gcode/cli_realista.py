@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 
 from . import __version__, config
+from .actualizaciones import avisar_si_hay_actualizacion
 from .api import convert
 from .jitter import HumanJitterConfig
 from .pen import RealisticPDFWriter
@@ -41,6 +42,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--version", action="version",
                     version=f"md2gcode {__version__}",
                     help="Muestra la versión del programa y sale")
+    ap.add_argument(
+        "--sin-aviso-actualizacion",
+        action="store_true",
+        help="No consultar si hay una version nueva de md2gcode.",
+    )
     ap.add_argument("input")
     ap.add_argument("--output-dir", default="out")
     ap.add_argument("--bloques-cero", type=int, default=0,
@@ -71,6 +77,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> None:
     ap = build_parser()
     args = ap.parse_args(argv)
+    if not getattr(args, "sin_aviso_actualizacion", False):
+        avisar_si_hay_actualizacion()
 
     # Rangos (hallazgo Claude §6, Bajo): antes --area-ancho 0, --tono 2
     # o --gotas -1 se aceptaban sin avisar. Los valores por defecto no
