@@ -20,6 +20,12 @@ Corrección v3:
     (`~`, `%`). Antes `$` se colaba como literal y se pedía como glifo
     faltante en cualquier fórmula, abortando el render sin motivo.
 
+Corrección v4:
+  - `§` (signo de sección) es un HUECO INTERNO INTENCIONAL: se usa como
+    marcador de "dejar espacio en blanco" en el texto. NO cuenta como
+    faltante ni dispara aborto. Se ignora tanto en texto plano como en
+    LaTeX (no se dibuja, no se pide glifo).
+
 Formato de la plantilla: idéntico al denso de md2gcode-glyphs.
 """
 
@@ -38,6 +44,12 @@ from . import config
 # Alias de puntuación que TextEngine traduce (si el alias está en la fuente).
 _ALIAS_RENDERIZABLES = set("\"'-–—…\u00a0\t`´“”«»‘’")
 _GRIEGAS_UNICODE = set("αβγδεθλμπσφωΓΔΘΛΠΣΦΩ")
+
+
+# ── Caracteres ignorados por completo (no se dibujan, no se piden) ───────────
+# `§` es hueco interno intencional (marcador de espacio en blanco en el
+# flujo de texto): nunca es faltante ni aborta.
+_IGNORADOS_SIEMPRE = {"§"}
 
 
 # ── Símbolos estructurales (claves canónicas en la fuente) ───────────────────
@@ -126,8 +138,9 @@ def caracteres_de_latex(expr: str) -> Tuple[List[str], List[str]]:
       - `estructurales`: claves de símbolos estructurales ('─', '√') que
         aparecen si se usa \\frac / \\sqrt.
 
-    No incluye llaves, `^`, `_`, delimitadores `$`, ni `~`/`%` (no
-    visibles). Los contenidos de \\frac/\\sqrt sí se recorren.
+    No incluye llaves, `^`, `_`, delimitadores `$`, `~`/`%` (no visibles),
+    ni `§` (hueco interno intencional). Los contenidos de \\frac/\\sqrt sí
+    se recorren.
     """
     literales: List[str] = []
     estructurales: List[str] = []
@@ -156,8 +169,9 @@ def caracteres_de_latex(expr: str) -> Tuple[List[str], List[str]]:
                 i = (j + 1) if j < n else (i + 1)
             continue
         # Estructura y no visibles: llaves, scripts, delimitadores $,
-        # espacio no separable (~) y comentario (%). Nada de esto se dibuja.
-        if ch in "{}^_&$%~":
+        # espacio no separable (~) y comentario (%). `§` es hueco interno
+        # intencional. Nada de esto se dibuja.
+        if ch in "{}^_&$%~" or ch in _IGNORADOS_SIEMPRE:
             i += 1
             continue
         if ch.isspace():
@@ -189,6 +203,8 @@ def faltantes_de_caracteres(caracteres: Iterable[str],
             continue
         vistos.add(ch)
         if not ch or not ch.isprintable() or ch.isspace():
+            continue
+        if ch in _IGNORADOS_SIEMPRE:
             continue
         if _resoluble_sin_glifo(ch):
             continue
@@ -331,6 +347,7 @@ def mensaje_usuario(faltantes: List[str], ruta_plantilla: str) -> str:
         "       programa indicando el nuevo archivo) y regenera el documento.\n"
         "\n"
         "  El documento final NO se generará hasta que estos glifos existan.\n"
+        "  (Si quieres generar de todos modos, usa --sin-plantilla-faltantes.)\n"
         "════════════════════════════════════════════════════════════════════\n"
     )
 

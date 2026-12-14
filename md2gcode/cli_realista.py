@@ -16,16 +16,24 @@ opciones nativas del paquete:
   • Opcional: los primeros N bloques con jitter natural distinto (p. ej. 0)
     y el resto con otro (p. ej. 1).
 
+Regla v2 (faltantes de glifos):
+  - Antes de generar, se comprueban faltantes en texto y fórmulas. Si
+    faltan glifos en `mi_letra.json`, se genera la plantilla y se ABORTA.
+  - Con `--sin-plantilla-faltantes` se omite la comprobación y se genera
+    el PDF igualmente (los glifos ausentes se omiten en el render).
+
 Uso:
     python -m md2gcode.cli_realista entrada.md
     python -m md2gcode.cli_realista entrada.md --bloques-cero 2
     python -m md2gcode.cli_realista entrada.md --seed 5 --output-dir out
     python -m md2gcode.cli_realista entrada.md --font-path mi_letra_ejemplo.json
+    python -m md2gcode.cli_realista entrada.md --sin-plantilla-faltantes
 """
 
 from __future__ import annotations
 
 import argparse
+import sys
 
 from . import __version__, config
 from .actualizaciones import avisar_si_hay_actualizacion
@@ -72,6 +80,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--font-path", default=None,
                     help="ruta explícita al JSON de la fuente (para probar con otra "
                          "letra sin que el archivo se llame mi_letra.json)")
+    ap.add_argument("--sin-plantilla-faltantes", action="store_true",
+                    help="genera el documento aunque falten glifos en la fuente "
+                         "(no comprueba faltantes ni aborta; los glifos ausentes "
+                         "se omiten en el render).")
     return ap
 
 
@@ -117,6 +129,13 @@ def main(argv=None) -> None:
         writer_kwargs = dict(stroke_width=args.ancho_trazo, tone=args.tono,
                              seed=args.seed, droplets=args.gotas)
 
+    # 5) Regla v2: ¿comprobar faltantes o no?
+    comprobar_faltantes = not args.sin_plantilla_faltantes
+    if not comprobar_faltantes:
+        print("[!] --sin-plantilla-faltantes: se omite la comprobación de "
+              "glifos; los glifos ausentes se omitirán en el render.",
+              file=sys.stderr)
+
     convert(md_path=args.input, font_key="mi-letra", output_dir=args.output_dir,
             merge_gap=config.DEFAULT_MERGE_GAP, orientation="portrait",
             human_jitter=cfg, output_format="pdf",
@@ -124,6 +143,7 @@ def main(argv=None) -> None:
             natural_inicio=args.natural_inicio, natural_resto=args.natural_resto,
             bloques_cero=args.bloques_cero, blank_blocks=True,
             pdf_writer_cls=writer_cls, pdf_writer_kwargs=writer_kwargs,
+            comprobar_faltantes=comprobar_faltantes,
             verbose=True)
 
 

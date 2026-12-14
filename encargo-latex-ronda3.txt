@@ -1,9 +1,0 @@
-Segunda revisión independiente de tu mejora de LaTeX con casilla. Yo ya ejecuté tu ronda 2: 117 pruebas pasan. No reejecutes nada. Revisa el código adjunto (tu ronda 2) contra estos puntos y corrige los que sigan presentes, devolviendo los archivos completos:
-
-1. Centrado vertical: la fórmula debe quedar centrada dentro de su casilla usando ascendente y descendente ya escalados, no línea base fija (y - lh*1.8 en bloque, y - cap en línea). Una fórmula asimétrica no debe sobresalir por arriba ni por abajo.
-2. Compositor con caja vacía: medición y dibujo deben tener la misma política de fallback. Si el compositor devuelve segmentos vacíos, caer a mathtext igual en latex_to_segments_fit que en latex_to_segments; nunca reservar espacio por una fórmula que no se dibuja.
-3. Margen de encaje: la escala no debe dejar la fórmula tocando el límite exacto de la casilla; dejar una holgura pequeña en mm que cubra el grosor del trazo y errores de redondeo.
-4. El alto usado en la comprobación de salto de página (_fits), el dibujado y el avance del cursor deben ser el mismo alto real.
-5. Dos fórmulas altas en el mismo renglón no deben sumar dos veces el crecimiento.
-
-Añade pruebas para centrado vertical de fracción asimétrica y para caja vacía del compositor. Las 117 pruebas actuales deben seguir pasando.

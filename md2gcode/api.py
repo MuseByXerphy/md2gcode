@@ -418,7 +418,11 @@ def convert(
         print(f"      Fuente       : {font_label}")
         print(f"      Formato      : {output_format}")
         print(f"      Orientación  : {orientation}  ({config.AREA_W:.0f}×{config.AREA_H:.0f} mm)")
-        print(f"      LaTeX        : {'glifos del usuario' if getattr(eng, '_custom', None) is not None else ('sí (matplotlib)' if _HAS_MPL else 'no (instala matplotlib)')}")
+        if font_path or FONTS[font_key].get('custom'):
+            latex_label = 'glifos del usuario'
+        else:
+            latex_label = 'sí (matplotlib)' if _HAS_MPL else 'no (instala matplotlib)'
+        print(f"      LaTeX        : {latex_label}")
         print(f"      Páginas      : {len(produced)}")
         print(f"      Carpeta      : {out_dir}/")
         if total_downs is not None:
