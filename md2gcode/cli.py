@@ -97,6 +97,7 @@ import argparse
 import sys
 
 from . import __version__, config
+from .actualizaciones import avisar_si_hay_actualizacion
 from .ai_prompt import AI_SYSTEM_PROMPT, FIELDS_EXAMPLE
 from .api import convert, convert_fields
 from .fonts import DEFAULT_FONT, FONTS, list_fonts
@@ -114,6 +115,11 @@ def main():
     ap.add_argument("--version",        action="version",
                     version=f"md2gcode {__version__}",
                     help="Muestra la versión del programa y sale")
+    ap.add_argument(
+        "--sin-aviso-actualizacion",
+        action="store_true",
+        help="No consultar si hay una version nueva de md2gcode.",
+    )
     ap.add_argument("input",            nargs="?",  help="Archivo .md de entrada")
     ap.add_argument("--font",           default=DEFAULT_FONT,
                     help=f"Tipografía (default: {DEFAULT_FONT})")
@@ -179,6 +185,8 @@ def main():
                     help="Semilla aleatoria para reproducir exactamente la misma variación (default: aleatoria)")
 
     args = ap.parse_args()
+    if not getattr(args, "sin_aviso_actualizacion", False):
+        avisar_si_hay_actualizacion()
 
     if args.list_fonts:
         list_fonts()
