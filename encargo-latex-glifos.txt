@@ -1,0 +1,4 @@
+Encargo: LaTeX con glifos del usuario, plantilla de faltantes (md2gcode)
+Orden de Jose 2026-12-14: la letra de matplotlib en las fórmulas no va, difiere mucho de la letra de los glifos personalizados.
+Regla nueva: las fórmulas se dibujan con los glifos del usuario. Si al generar un archivo este contiene caracteres que aún no estén indexados en su fuente, el programa genera una plantilla con esos caracteres faltantes y le pide al usuario que los ingrese (escribirlos y escanearlos), antes de generar el documento final.
+Diseña e implementa: detección de caracteres faltantes en texto y en fórmulas LaTeX, generación de plantilla solo con faltantes reutilizando el formato de plantilla densa de md2gcode-glyphs, mensaje claro al usuario, y render de fórmulas con glifos (fracciones con línea, exponentes/subíndices escalados y desplazados, raíz, integral si hay glifo). Sin matplotlib para la letra. Devuelve archivos completos y pruebas. No reejecutes, yo ejecuto.

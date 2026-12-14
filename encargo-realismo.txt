@@ -1,0 +1,16 @@
+Diseña cómo imitar escritura humana real en md2gcode para documentos muy grandes.
+
+Estado actual: cada letra tiene varias variantes escaneadas de la letra real del usuario (2 por símbolo en la plantilla densa). El motor elige variante por posición con semilla y evita repetir la misma seguida. Hay un módulo jitter.py con ruido suave. Problema: en documentos grandes es inevitable que las mismas variantes se repitan entre hojas e incluso en la misma hoja, y eso se nota: dos letras idénticas trazo a trazo delatan que es máquina.
+
+Lo que necesito: una forma de que cada aparición se vea natural y distinta sin escanear cientos de variantes. Piensa en cómo escribe una persona de verdad: ninguna letra sale igual dos veces, pero todas se parecen; la variación es continua, no discreta, y depende del contexto (letra anterior y siguiente, posición en la palabra, velocidad, cansancio, renglón).
+
+Propón el diseño completo y concreto para este motor (segmentos de trazos en mm, variantes por glifo en JSON):
+1. Deformación continua por aparición: qué transformaciones aplicar a los trazos de la variante base (escala, inclinación, curvatura, puntos de control) y con qué magnitudes realistas en mm para que no se vea deformado ni artificial.
+2. Cómo interpolar entre variantes de la misma letra para crear variantes nuevas infinitas.
+3. Variación correlacionada: que la variación cambie suave a lo largo del renglón y la página (como la mano real), no ruido blanco letra a letra. Qué proceso usar y con qué parámetros.
+4. Contexto: influencia de letras vecinas, inicio/fin de palabra, mayúsculas, números.
+5. Trazo: grosor variable tipo presión de pluma, velocidad, uniones.
+6. Garantía práctica: que en un documento de 20 páginas ninguna letra se repita idéntica, medible con una prueba automática.
+7. Qué parte se puede hacer ya con las 2 variantes actuales y qué ganaría con 3 o 4.
+
+Devuelve el diseño con parámetros concretos y el plan de implementación por pasos, sin código completo todavía. Yo ejecuto y verifico; tú solo diseña.

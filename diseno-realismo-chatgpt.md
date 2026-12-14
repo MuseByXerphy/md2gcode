@@ -1,0 +1,5 @@
+# Diseño realismo ChatGPT (2026-12-14)
+Chat: https://chatgpt.com/c/6b202fa8-3cd4-83ea-aa77-0bc565bcd19a
+Idea: variantes como muestras de una distribución; cada aparición se genera: interpolación continua entre variantes (alinear trazos, remuestreo por arco 32 pts, alfa Beta(2,2); 3-4 variantes Dirichlet) + deformación global (escala X ±3%, Y ±2%, inclinación ±1.5°, rotación ±0.6°, despl. ±0.025/0.035 mm, normales truncadas) + deformación local suave (sigma 0.025 mm, máx 0.065, controles 0.035/0.080) + entrada/salida (±0.06/0.07 mm, ±3°) + correlación jerárquica página/renglón/palabra/glifo AR(1) rho 0.98/0.90/0.70/0.15, herencia entre páginas 0.65 + contexto vecinos (entrada/salida ±0.04-0.06 mm) + presión grosor ±8% habitual, ±15% máx.
+Unicidad: semilla SHA-256 por aparición (doc/pág/renglón/palabra/pos), hash de geometría cuantizada, reintento si colisiona; distancia Hausdorff como diagnóstico.
+2 variantes bastan para empezar; diseñar para 4. Modo continuo optativo, clásico intacto. 7 rondas de implementación.

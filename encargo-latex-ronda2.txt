@@ -1,0 +1,9 @@
+Corrige tu mejora de LaTeX con casilla. Yo ya la ejecuté: 113 pruebas pasan, incluidas tus 6 nuevas. Una revisión independiente encontró que el requisito central no está garantizado. No reejecutes nada, solo corrige el código adjunto (tu versión) y devuelve los archivos completos.
+
+P0, obligatorios:
+1. Quitar el fallback de escala: si escala < LATEX_SCALE_MIN hoy se pone escala = 1.0 y la fórmula desborda su casilla. Nunca: se escala lo que haga falta para caber; si queda ilegible, advertencia por stderr, pero dentro de la casilla siempre.
+2. Fórmula en línea: la casilla es el alto del renglón, fijo. No aumentar el renglón para que quepa: escalar la fórmula al alto del renglón, con cualquier motor (manuscrito o mathtext).
+3. Fórmula en bloque: alto de casilla independiente del tamaño de la fórmula (el espacio reservado en el documento). Hoy alto_casilla = max(alto_reserva, alto_f) hace crecer la casilla con la fórmula; corregir para escalar contra el alto reservado.
+4. Revisar la interacción y / _cy / _advance al crecer el renglón: que no se contabilice dos veces ni se desplacen los fragmentos siguientes; y que el salto de página compruebe el espacio extra.
+
+Añade pruebas para: fórmula extremadamente ancha (escala menor al 5 por ciento) sin desbordar, fracción muy alta en bloque dentro de su casilla, fracción en línea sin tocar renglones vecinos, fórmula cerca del margen inferior. Las 113 pruebas actuales deben seguir pasando.

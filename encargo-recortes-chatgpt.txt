@@ -1,0 +1,14 @@
+Corrige dos errores de recorte en md2gcode. Otro modelo ya intentó corregirlo (archivos fonts.py y layout.py adjuntos son su intento, y test_recortes.py son sus pruebas) pero su intento FALLA 2 de sus 9 pruebas:
+
+1. test_segmentos_con_sin_glifo_no_superan_area_w: dibujo excede AREA_W: 175.193 > 175.0
+2. test_wrap_no_excede_area_w: wrap aceptó renglón que excede CW: 229.99 > 175.0
+
+Devuélveme los archivos completos modificados (fonts.py y layout.py, y reglado.py si hace falta) más el archivo de pruebas corregido o ampliado. Todas las pruebas deben pasar, incluidas las existentes: python -m unittest discover -s pruebas (107 pruebas) y la suite de equivalencia pruebas/probar_equivalencia.py en PASA. No cambies el comportamiento por defecto salvo para evitar el recorte.
+
+ERROR 1: palabras cortadas al borde derecho.
+Al generar un PDF con fuente manuscrita personalizada y texto que contiene un carácter que no existe en la fuente (por ejemplo §, usado como espacio en blanco), algunos renglones se pasan del ancho útil (AREA_W = 175 mm) y las últimas palabras quedan cortadas contra el borde, con una raya vertical donde el trazo se aplasta contra el límite. Ejemplo real: «cuando la región» salió «cuando la re» con raya; «conservativo» salió «conservati».
+Requisito: ningún renglón puede dibujarse fuera del ancho útil ni aplastarse contra el borde. El ancho medido para wrap debe coincidir con el avance real al dibujar, incluidos caracteres sin glifo, tracking, espacios y jitter. Si un renglón no cabe, debe partirse antes.
+
+ERROR 2: líneas cortadas al pie y arriba con reglado.
+Con cli_reglado (reglado de 10 mm, primer_renglon_mm 249.45, hoja 215.9 x 279.4, margen inferior 13 mm por defecto), al cambiar de página la última línea de la página queda cortada al pie (solo se ven las puntas de las letras y el renglón se pierde) y en algunas páginas la primera línea queda cortada arriba.
+Requisito: con reglado, ninguna línea puede quedar cortada ni aplastada contra el borde superior o inferior de la página generada. Si una línea no cabe completa en la página, pasa completa a la siguiente. Los renglones deben seguir cayendo sobre las líneas del reglado.
