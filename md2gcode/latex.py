@@ -430,3 +430,26 @@ def latex_to_segments_legacy(expr: str, cap_h: float, x0: float, y0: float,
     if not clean:
         return []
     return _fallback_mathtext(clean, cap_h, x0, y0, y_min=y_min, y_max=y_max)
+
+def latex_width_mm_legacy(expr: str, cap_h: float) -> float:
+    """Ancho en mm del render mathtext (fuentes Hershey)."""
+    clean = expr.strip().lstrip("$").rstrip("$").strip()
+    if not clean:
+        return 0.0
+    if not _HAS_MPL:
+        return 0.0
+    try:
+        DPI     = 200
+        pt_size = max(8.0, cap_h * 72.0 / 25.4)
+        fig = plt.figure(dpi=DPI, facecolor="white")
+        ax  = fig.add_axes([0, 0, 1, 1], facecolor="white")
+        ax.axis("off")
+        txt = ax.text(0.0, 0.5, f"${clean}$", fontsize=pt_size,
+                      va="center", color="black", transform=ax.transAxes)
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        bbox_px  = txt.get_window_extent(renderer=renderer)
+        plt.close(fig)
+        return float(bbox_px.width) * 25.4 / DPI
+    except Exception:
+        return cap_h * len(clean) * 0.55
