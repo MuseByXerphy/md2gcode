@@ -1,9 +1,0 @@
-Revisa este cambio sin ejecutarlo: yo ya lo ejecuté y te doy los resultados. Tu trabajo es solo revisar si lo que se está haciendo está bien y señalar errores, riesgos o casos que falten. No gastes tokens en reejecutar código.
-
-Cambio: mejora de la integración de LaTeX en md2gcode. Cada fórmula tiene una casilla (como las casillas de blanco en milímetros) y no puede sobrepasarla: si una fracción es más alta o ancha que su casilla, se escala hasta caber completa y centrada, sin solaparse con las letras vecinas y sin recortarse contra el borde. En línea, la casilla es el alto del renglón.
-
-Resultados ya ejecutados por mí en el repositorio completo:
-- Pruebas nuevas test_latex_casilla.py: 6/6 pasan.
-- Suite completa: 113 pruebas, todas pasan (107 existentes + 6 nuevas).
-
-En el adjunto va el diff completo (latex-casilla.diff). Devuélveme: veredicto (apto / no apto), errores o riesgos que veas en el diff, y casos borde que deberían probarse. Nada de código completo salvo que un arreglo sea de pocas líneas.

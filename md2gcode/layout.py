@@ -12,7 +12,8 @@ from . import config
 from . import reglado as _reglado
 from .fields import field_to_segments
 from .fonts import DEFAULT_FONT, TextEngine
-from .latex import latex_to_segments, latex_width_mm, split_latex
+from .latex import (latex_to_segments, latex_width_mm, split_latex, latex_to_segments_legacy,
+                    latex_width_mm_legacy)
 from .model import Block, Segment
 from .optimize import process_segments
 from .plots import plot_to_segments
@@ -374,6 +375,11 @@ class Layout:
         lim = ({"y_min": -_SIN_LIMITE_MM, "y_max": _SIN_LIMITE_MM}
                if self._sin_recorte else {})
 
+        # Con fuente propia (u opt-in) se componen glifos; con Hershey se
+        # conserva el mathtext de 2.1.0.
+        glifos = (self.ecuaciones_manuscritas
+                  or getattr(self.eng, "_custom", None) is not None)
+
         for frag, is_lat in fragments:
             frag = frag.strip()
             if not frag:
@@ -391,7 +397,7 @@ class Layout:
                         cur_x = config.CX0 + indent
 
                     asc = desc = 0.0
-                    if self.ecuaciones_manuscritas:
+                    if glifos:
                         try:
                             from . import ecuaciones as _ec
                             caja = _ec.componer(frag.strip("$"), cap * 1.6, self.eng)
@@ -406,7 +412,7 @@ class Layout:
                     # de salto de página de v2.3 (1.8·lh); el avance posterior
                     # sigue siendo 2·lh, como establecía aquella versión.
                     alto_comprobacion = (
-                        alto_reserva if self.ecuaciones_manuscritas else 1.8 * lh
+                        alto_reserva if glifos else 1.8 * lh
                     )
                     if avanzar_flujo and not self._fits(alto_comprobacion):
                         self._flush(self._font_name)
@@ -416,12 +422,12 @@ class Layout:
                     # La línea base queda exactamente donde v2.3 colocaba el
                     # mathtext: y - 1.8·lh. La caja manuscrita usa la misma base.
                     y_base = y - lh * 1.8
-                    if self.ecuaciones_manuscritas:
+                    if glifos:
                         expr_segs = latex_to_segments(
                             frag, cap * 1.6, config.CX0, y_base, eng=self.eng, **lim
                         )
                     else:
-                        expr_segs = latex_to_segments(
+                        expr_segs = latex_to_segments_legacy(
                             frag, cap * 1.6, config.CX0, y_base, **lim
                         )
                     self._add(expr_segs)
@@ -433,14 +439,14 @@ class Layout:
                         y = y_top
                     cur_x = config.CX0 + indent
                 else:
-                    if self.ecuaciones_manuscritas:
+                    if glifos:
                         expr_segs = latex_to_segments(
                             frag, cap, cur_x, y - cap, eng=self.eng, **lim
                         )
                         w = latex_width_mm(frag, cap, eng=self.eng)
                     else:
-                        expr_segs = latex_to_segments(frag, cap, cur_x, y - cap, **lim)
-                        w = latex_width_mm(frag, cap)
+                        expr_segs = latex_to_segments_legacy(frag, cap, cur_x, y - cap, **lim)
+                        w = latex_width_mm_legacy(frag, cap)
                     self._add(expr_segs)
                     cur_x += w + self.eng.space_w(cap)
             else:
