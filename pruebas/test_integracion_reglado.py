@@ -200,7 +200,7 @@ class TestMapeoHojaPagina(unittest.TestCase):
 
         # Documento de 32 líneas (mismo contenido que prueba-scan-usuario.md)
         md = "\n\n".join(
-            f"Línea {i:02d} de prueba sobre el renglón" for i in range(1, 33)
+            f"Línea {i:02d} sobre el renglón" for i in range(1, 33)
         )
         blocks = parse_md(md, blank=False)
 
