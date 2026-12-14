@@ -37,6 +37,13 @@ Variación humana del trazo (opcional, desactivada por defecto):
     --jitter-pressure MM    Deriva simulando variación de presión (default 0.06)
     --jitter-seed N         Semilla para reproducir la misma variación
 
+Faltantes de glifos (regla v2):
+    --sin-plantilla-faltantes
+        Genera el documento aunque falten glifos en la fuente (no comprueba
+        faltantes ni aborta; los glifos ausentes se omiten en el render).
+        Sin este flag, si faltan glifos se genera la plantilla SOLO con los
+        faltantes y se ABORTA antes de escribir .gcode/.pdf.
+
 Funciones nuevas:
   ► Relleno de formularios / formatos por coordenadas exactas
       Coloca texto en una posición EXACTA (mm) de la hoja, IGNORANDO el
@@ -100,7 +107,7 @@ from . import __version__, config
 from .actualizaciones import avisar_si_hay_actualizacion
 from .console import configurar_consola
 from .ai_prompt import AI_SYSTEM_PROMPT, FIELDS_EXAMPLE
-from .api import convert, convert_fields
+from .api import FaltantesError, convert, convert_fields
 from .fonts import DEFAULT_FONT, FONTS, list_fonts
 from .gui import launch_gui
 from .jitter import HumanJitterConfig
@@ -186,6 +193,12 @@ def main():
     ap.add_argument("--jitter-seed",    type=int, default=None,
                     help="Semilla aleatoria para reproducir exactamente la misma variación (default: aleatoria)")
 
+    # ── faltantes de glifos (regla v2) ─────────────────────────────────────
+    ap.add_argument("--sin-plantilla-faltantes", action="store_true",
+                    help="genera el documento aunque falten glifos en la fuente "
+                         "(no comprueba faltantes ni aborta; los glifos ausentes "
+                         "se omiten en el render).")
+
     args = ap.parse_args()
     if not getattr(args, "sin_aviso_actualizacion", False):
         avisar_si_hay_actualizacion()
@@ -233,6 +246,13 @@ def main():
         pressure_drift = args.jitter_pressure,
     )
 
+    # Regla v2: ¿comprobar faltantes o no?
+    comprobar_faltantes = not args.sin_plantilla_faltantes
+    if not comprobar_faltantes:
+        print("[!] --sin-plantilla-faltantes: se omite la comprobación de "
+              "glifos; los glifos ausentes se omitirán en el render.",
+              file=sys.stderr)
+
     if args.fields:
         try:
             convert_fields(
@@ -246,7 +266,11 @@ def main():
                 output_format = args.output_format,
                 font_path    = args.font_path,
                 verbose      = True,
+                comprobar_faltantes = comprobar_faltantes,
             )
+        except FaltantesError as exc:
+            print(f"[!] {exc}")
+            sys.exit(1)
         except (FileNotFoundError, ValueError, RuntimeError) as exc:
             print(f"[!] {exc}")
             sys.exit(1)
@@ -257,8 +281,8 @@ def main():
         sys.exit(1)
 
     # Error claro sin traceback para fallos esperados (archivo que no
-    # existe, xrange inválido, reportlab ausente...), igual que la rama
-    # --fields de arriba.
+    # existe, xrange inválido, reportlab ausente, faltantes de glifos...),
+    # igual que la rama --fields de arriba.
     try:
         convert(
             md_path      = args.input,
@@ -271,7 +295,11 @@ def main():
             font_path    = args.font_path,
             blank_blocks = args.blank,
             verbose      = True,
+            comprobar_faltantes = comprobar_faltantes,
         )
+    except FaltantesError as exc:
+        print(f"[!] {exc}")
+        sys.exit(1)
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"[!] {exc}")
         sys.exit(1)

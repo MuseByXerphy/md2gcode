@@ -24,6 +24,7 @@ CW:  float = CX1 - CX0
 
 CURRENT_ORIENTATION: str = "portrait"
 
+
 def _configure_page(orientation: str = "portrait") -> None:
     """
     Actualiza las constantes de área en función de la orientación del papel.
@@ -124,3 +125,22 @@ def set_line_gap_ratio(value: float) -> None:
 
 def _clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
+
+
+# ── Casillas de fórmulas LaTeX ───────────────────────────────────────────────
+# Tolerancia numérica (mm) para considerar que una fórmula "cabe" en su
+# casilla. Evita escalados absurdos por ruido de coma flotante.
+LATEX_FIT_EPS: float = 1e-6
+# Umbral de aviso (NO de corte): si la escala necesaria para caber es menor
+# que este valor, se emite una advertencia por stderr porque la fórmula
+# queda por debajo del tamaño legible. La fórmula SIEMPRE se escala lo
+# necesario para caber dentro de la casilla: este valor nunca provoca que
+# se deje de escalar (P0.1).
+LATEX_SCALE_MIN: float = 0.05
+
+# Ronda 3 (punto 3 del encargo): holgura (mm) que se resta a la casilla
+# antes de calcular la escala, para que la fórmula NO toque el límite
+# exacto. Cubre el grosor del trazo (≈0.3 mm con pluma) y errores de
+# redondeo. Se aplica por igual en el compositor (ecuaciones.py) y en la
+# ruta mathtext (latex.py).
+LATEX_FIT_MARGIN_MM: float = 0.35
