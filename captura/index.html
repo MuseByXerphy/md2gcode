@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Captura táctil md2gcode</title>
+<style>
+ body{font-family:system-ui,sans-serif;margin:12px}
+ textarea{width:100%;box-sizing:border-box}
+ #frase{font-size:28px;margin:12px 0;min-height:36px}
+ canvas{width:100%;height:55vh;border:1px solid #999;border-radius:8px;touch-action:none;background:#fff}
+ button{font-size:17px;padding:10px 12px;margin:4px 2px}
+</style>
+</head>
+<body>
+<label>Frases, una por renglón</label>
+<textarea id="frases" rows="5">hola mundo
+el zorro marrón salta
+0123456789
+áéíóú ñ ü ¿? ¡!</textarea>
+<div id="frase"></div>
+<canvas id="canvas"></canvas>
+<div>
+ <button id="prev">Anterior</button>
+ <button id="next">Siguiente</button>
+ <button id="undo">Deshacer trazo</button>
+ <button id="clear">Limpiar</button>
+ <button id="export">Exportar JSON</button>
+</div>
+<div id="estado"></div>
+<script>
+const $=id=>document.getElementById(id);
+const canvas=$('canvas'),ctx=canvas.getContext('2d');
+let idx=0,drawing=false,sessions=[];
+const phrases=()=>$('frases').value.split('\n').map(s=>s.trim()).filter(Boolean);
+function ensure(){
+ const ps=phrases();
+ sessions=ps.map((text,i)=>{
+   const old=sessions[i];
+   return old&&old.text===text?old:{text,canvas:{w:0,h:0},t0:null,events:[]};
+ });
+ idx=Math.min(idx,Math.max(0,ps.length-1));
+}
+function resize(){
+ const r=canvas.getBoundingClientRect(),dpr=devicePixelRatio||1;
+ canvas.width=Math.round(r.width*dpr);canvas.height=Math.round(r.height*dpr);
+ ensure();const s=sessions[idx];if(s)s.canvas={w:Math.round(r.width),h:Math.round(r.height)};
+ redraw();
+}
+function norm(e){
+ const r=canvas.getBoundingClientRect();
+ return {x:Math.min(1,Math.max(0,(e.clientX-r.left)/r.width)),
+         y:Math.min(1,Math.max(0,(e.clientY-r.top)/r.height))};
+}
+function push(type,p){
+ const s=sessions[idx],now=performance.now();
+ if(s.t0===null)s.t0=now;
+ s.events.push({type,x:p.x,y:p.y,t:Math.round(now-s.t0)});
+}
+function redraw(){
+ ensure();const ps=phrases(),s=sessions[idx];
+ $('frase').textContent=ps[idx]||'';
+ $('estado').textContent=`Frase ${ps.length?idx+1:0}/${ps.length} · eventos: ${s?s.events.length:0}`;
+ ctx.clearRect(0,0,canvas.width,canvas.height);
+ if(!s)return;
+ ctx.lineWidth=Math.max(2,(devicePixelRatio||1)*2);ctx.lineCap='round';ctx.strokeStyle='#111';
+ let pen=false;
+ for(const ev of s.events){
+  const x=ev.x*canvas.width,y=ev.y*canvas.height;
+  if(ev.type==='pen_down'){ctx.beginPath();ctx.moveTo(x,y);pen=true;}
+  else if(ev.type==='pen_move'&&pen)ctx.lineTo(x,y);
+  else if(ev.type==='pen_up'&&pen){ctx.lineTo(x,y);ctx.stroke();pen=false;}
+ }
+ if(pen)ctx.stroke();
+}
+canvas.addEventListener('pointerdown',e=>{
+ e.preventDefault();ensure();canvas.setPointerCapture(e.pointerId);
+ drawing=true;push('pen_down',norm(e));redraw();
+});
+canvas.addEventListener('pointermove',e=>{
+ if(!drawing)return;e.preventDefault();push('pen_move',norm(e));redraw();
+});
+const end=e=>{if(!drawing)return;drawing=false;push('pen_up',norm(e));redraw();};
+canvas.addEventListener('pointerup',end);
+canvas.addEventListener('pointercancel',end);
+$('frases').addEventListener('input',()=>{ensure();redraw();});
+$('prev').onclick=()=>{idx=Math.max(0,idx-1);resize();};
+$('next').onclick=()=>{idx=Math.min(phrases().length-1,idx+1);resize();};
+$('undo').onclick=()=>{
+ ensure();const s=sessions[idx];if(!s)return;
+ let i=s.events.length-1;
+ while(i>=0&&s.events[i].type!=='pen_down')i--;
+ s.events=i>=0?s.events.slice(0,i):[];
+ if(!s.events.length)s.t0=null;
+ redraw();
+};
+$('clear').onclick=()=>{ensure();const s=sessions[idx];if(s){s.events=[];s.t0=null;}redraw();};
+$('export').onclick=()=>{
+ ensure();
+ const payload={version:1,meta:{dpr:devicePixelRatio||1},
+  sessions:sessions.filter(s=>s.events.length).map(s=>({
+   text:s.text,canvas:s.canvas,t0_ms:0,events:s.events}))};
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],
+   {type:'application/json'}));
+ a.download='captura_tactil.json';document.body.appendChild(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+addEventListener('resize',resize);resize();
+</script>
+</body>
+</html>
