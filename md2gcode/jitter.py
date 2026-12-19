@@ -117,6 +117,8 @@ def humanize_glyph_points(
     cfg: HumanJitterConfig,
     cap_h: float,
     char_salt,
+    y_min: float = 0.0,
+    y_max: Optional[float] = None,
 ) -> List[Point]:
     """
     Aplica variación "humana" a los puntos de UN trazo (stroke) de UN
@@ -220,7 +222,10 @@ def humanize_glyph_points(
     # ANTES de llamar aquí, así que sin esto el sobre-trazo podía sacar el
     # último punto del área (con margen 0, X negativa en el G-code).
     # Límites iguales que en el resto del módulo: [0, AREA_W] x [0, AREA_H].
+    # y_min / y_max: límites verticales de la página real (con reglado puede
+    # medir más que AREA_H). Por defecto [0, AREA_H], como siempre.
     out[-1] = (config._clamp(out[-1][0], 0.0, config.AREA_W),
-               config._clamp(out[-1][1], 0.0, config.AREA_H))
+               config._clamp(out[-1][1], y_min,
+                             config.AREA_H if y_max is None else y_max))
 
     return out

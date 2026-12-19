@@ -37,6 +37,11 @@ FONTS: Dict[str, Dict] = {
 
 DEFAULT_FONT = "sans"
 
+# Exceso sobre AREA_W que se sigue recortando como antes (temblor de la pluma,
+# imperceptible). Por encima, la línea entera se ajusta sin aplanar trazos.
+_TOL_DERECHA_MM = 0.2
+_HOLGURA_DERECHA_MM = 0.5
+
 
 def list_fonts():
     print("\nTipografías disponibles (usa el nombre con --font):\n")
@@ -106,7 +111,13 @@ class TextEngine:
         if not text:
             return 0.0
         if self._custom is not None:
-            return self._custom_layout(text, cap_h)[1]
+            _, ancho, recs = self._custom_layout(text, cap_h)
+            # Un carácter sin trazos al final (p. ej. § como hueco) no deja
+            # tinta, pero la pluma sí avanza: hay que contarlo.
+            if recs and not recs[-1][0]:
+                _, x_ult, w_ult, _ = recs[-1]
+                ancho = max(ancho, x_ult + w_ult)
+            return ancho
         st = list(self._hf(cap_h).strokes_for_text(text))
         if not st:
             return 0.0
@@ -213,7 +224,8 @@ class TextEngine:
         lo = float(min_y_mm) if min_y_mm is not None else 0.0
         cf, jit = self._custom, self.jitter
         nat = max(0.0, float(getattr(jit, "natural", 1.0)))
-        _, width, recs = self._custom_layout(text, cap_h)
+        recs = self._custom_layout(text, cap_h)[2]
+        width = self.text_width(text, cap_h)
         k = cap_h / float(cf.get("units_per_em", 1000))
         track = float(cf.get("tracking", 140)) * k
         space = float(cf.get("space_w", 420)) * k
@@ -247,8 +259,7 @@ class TextEngine:
         if getattr(self, "_scfg", None) is None:
             self._scfg = dataclasses.replace(jit, baseline_amp=0.0, slant_jitter=0.0,
                                              size_jitter=0.0)
-        out: List[Segment] = []
-        idx = 0
+        trazos: List[Stroke] = []
         for sts, gx, nx, gw, dy, sz, sh in placed:
             nx *= comp
             for st in sts:
@@ -264,12 +275,35 @@ class TextEngine:
                     # (hi) y el borde inferior EFECTIVO (lo), no contra
                     # AREA_H / 0.0. Sin crecimiento ni descendentes, hi==AREA_H
                     # y lo==0.0 (idéntico a antes).
-                    pts.append((config._clamp(x + dx + xx + x_wob, 0.0, config.AREA_W),
+                    pts.append((x + dx + xx + x_wob,
                                 config._clamp(y_top - cap_h + yy, lo, hi)))
-                pts = humanize_glyph_points(pts, self._scfg, cap_h,
-                                            char_salt=(text, round(x + dx, 2), round(y_top, 2), idx))
-                out.append(Segment(pts))
-                idx += 1
+                trazos.append(pts)
+        out: List[Segment] = []
+        for idx, pts in enumerate(self._ajustar_derecha(trazos, x + dx)):
+            pts = humanize_glyph_points(pts, self._scfg, cap_h,
+                                        char_salt=(text, round(x + dx, 2), round(y_top, 2), idx),
+                                        y_min=lo, y_max=hi)
+            out.append(Segment(pts))
+        return out
+
+    @staticmethod
+    def _ajustar_derecha(trazos: List[Stroke], ancla: float) -> List[Stroke]:
+        """Mantiene la línea dentro de [0, AREA_W].
+
+        Si algún punto se pasa de forma visible, comprime la línea ENTERA
+        desde su inicio (conserva la forma) en lugar de amontonar los puntos
+        sobrantes en una raya vertical. Si cabe, no cambia nada.
+        """
+        max_x = max((p[0] for t in trazos for p in t), default=0.0)
+        factor = 1.0
+        destino = config.AREA_W - _HOLGURA_DERECHA_MM
+        if max_x > config.AREA_W + _TOL_DERECHA_MM and ancla < destino:
+            factor = (destino - ancla) / (max_x - ancla)
+        out = []
+        for t in trazos:
+            if factor != 1.0:
+                t = [(ancla + (px - ancla) * factor, py) for px, py in t]
+            out.append([(config._clamp(px, 0.0, config.AREA_W), py) for px, py in t])
         return out
 
     def line_h(self, cap_h: float) -> float:
@@ -279,16 +313,33 @@ class TextEngine:
         if not words:
             return []
         sp    = self.space_w(cap_h)
+        limite = max_w + 0.1
         lines: List[List[str]] = []
         cur:   List[str]       = []
         cur_w  = 0.0
         for word in words:
             w = self.text_width(word, cap_h)
+            if w > limite:
+                # Palabra más ancha que la línea: partirla antes de dibujar.
+                if cur:
+                    lines.append(cur)
+                partes = [""]
+                for ch in word:
+                    if partes[-1] and self.text_width(partes[-1] + ch, cap_h) > limite:
+                        partes.append(ch)
+                    else:
+                        partes[-1] += ch
+                lines.extend([p] for p in partes[:-1])
+                cur, cur_w = [partes[-1]], self.text_width(partes[-1], cap_h)
+                continue
             if not cur:
                 cur, cur_w = [word], w
             else:
                 needed = sp + w
-                if cur_w + needed > max_w + 0.1:
+                # Se comprueba además la cadena exacta que se va a dibujar:
+                # la suma por palabras puede quedarse corta.
+                if (cur_w + needed > limite
+                        or self.text_width(" ".join(cur + [word]), cap_h) > limite):
                     lines.append(cur)
                     cur, cur_w = [word], w
                 else:
@@ -330,22 +381,23 @@ class TextEngine:
             raw = self._custom_layout(text, cap_h)[0]
         else:
             raw = list(self._hf(cap_h).strokes_for_text(text))
+        visibles = [(i, s) for i, s in enumerate(raw) if len(s) >= 2]
+        ajustados = self._ajustar_derecha(
+            [[(x + dx + hx, hy) for hx, hy in s] for _, s in visibles], x + dx)
         out: List[Segment] = []
-        for stroke_idx, stroke in enumerate(raw):
-            if len(stroke) < 2:
-                continue
+        for (stroke_idx, _), stroke in zip(visibles, ajustados):
             # TAREA 1 / v2.3: clamp vertical contra hi/lo (alto y borde
             # inferior EFECTIVOS), no contra AREA_H / 0.0. Sin crecimiento
             # ni descendentes, hi==AREA_H y lo==0.0 (idéntico a antes).
             pts: Stroke = [
-                (config._clamp(x + dx + hx, 0.0, config.AREA_W),
-                 config._clamp(y_top - cap_h + hy, lo, hi))
-                for hx, hy in stroke
+                (px, config._clamp(y_top - cap_h + hy, lo, hi))
+                for px, hy in stroke
             ]
             if self.jitter.enabled:
                 pts = humanize_glyph_points(
                     pts, self.jitter, cap_h,
                     char_salt=(text, round(x + dx, 2), round(y_top, 2), stroke_idx),
+                    y_min=lo, y_max=hi,
                 )
             out.append(Segment(pts))
         return out
