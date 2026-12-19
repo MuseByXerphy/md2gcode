@@ -6,3 +6,8 @@ Bloques vectoriales editables (posición, tamaño, escala, rotación), perfil de
 
 ## Alcance
 El editor es para que el humano edite, cree o modifique; no extrae la huella del usuario, eso es del humanizador. Debe poder usarse por terminal, por relleno de coordenadas y sobre una hoja transparentada como guía.
+
+## Pendiente
+- Quitar GUI vieja; interfaz simple: cargar documento, ajustar parámetros, PDF.
+- Editor rápido sin ralentizar el motor: lienzo en vivo con variante predicha, relleno de coordenadas desde PDF/escaneo, terminal y hoja transparentada.
+- Conectar bloques al G-code real, paginación, colisiones.
