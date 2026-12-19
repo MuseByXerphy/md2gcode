@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>md2gcode layout editor</title>
+<style>
+  body { font-family: sans-serif; margin: 0; display: flex; height: 100vh; }
+  #canvas-wrap { flex: 1; overflow: auto; background: #eee; padding: 20px; }
+  #canvas { position: relative; background: #fff; border: 1px solid #999; }
+  .block { position: absolute; border: 1px solid #4a90d9; background: rgba(74,144,217,.08);
+           padding: 2px; box-sizing: border-box; cursor: move; user-select: none;
+           font-size: 10px; overflow: hidden; transform-origin: 0 0; white-space: pre-wrap; }
+  .block.sel { border: 2px solid #d94a4a; background: rgba(217,74,74,.08); }
+  .block.titulo { font-weight: bold; }
+  .block.codigo { font-family: monospace; }
+  .block.cita { font-style: italic; border-left: 3px solid #4a90d9; }
+  .block.separador { border-top: 2px solid #4a90d9; background: none; }
+  #panel { width: 360px; padding: 10px; background: #f5f5f5; overflow: auto; }
+  #panel input, #panel textarea { width: 100%; box-sizing: border-box; margin-bottom: 4px; }
+  #panel label { font-size: 11px; display: block; margin-top: 4px; }
+  #panel textarea { height: 110px; font-family: monospace; font-size: 11px; }
+</style>
+</head>
+<body>
+<div id="canvas-wrap"><div id="canvas"></div></div>
+<div id="panel">
+  <h3>Bloques</h3>
+  <button onclick="addBlock('titulo')">+ Título</button>
+  <button onclick="addBlock('parrafo')">+ Párrafo</button>
+  <button onclick="addBlock('lista')">+ Lista</button>
+  <button onclick="addBlock('codigo')">+ Código</button>
+  <button onclick="addBlock('cita')">+ Cita</button>
+  <button onclick="addBlock('separador')">+ Separador</button>
+  <hr>
+  <h3>Selección</h3>
+  <div id="sel-panel">Selecciona un bloque</div>
+  <hr>
+  <h3>Semilla / regenerar</h3>
+  <label>Semilla <input id="seed" type="number" value="0"></label>
+  <label>Markdown
+    <textarea id="md"></textarea>
+  </label>
+  <button onclick="regen()">Regenerar (perfil + jitter JS)</button>
+  <hr>
+  <h3>JSON (contrato común con Python: {blocks, perfil})</h3>
+  <button onclick="exportJSON()">Exportar a textarea</button>
+  <button onclick="downloadJSON()">Descargar JSON</button>
+  <input type="file" id="file" onchange="importFile()">
+  <textarea id="jsonarea" placeholder="Pega JSON aquí y pulsa Importar"></textarea>
+  <button onclick="importText()">Importar texto</button>
+</div>
+<script>
+/* NOTA: el contrato real es el JSON {blocks, perfil} que produce
+   md2gcode/layout.py. Este JS duplica lógica mínima para editar/jitter
+   sin dependencias. Las posiciones pueden diferir ligeramente de Python. */
+
+var canvas = document.getElementById('canvas');
+var blocks = [];
+var selected = null;
+
+function profileDefault() {
+  return {
+    pagina: {ancho: 800, alto: 1100},
+    margenes: {izq: 60, der: 60, sup: 60, inf: 60},
+    parrafo: {long_renglon: 90, sangria: 20,
+              espacio_renglones: 6, espacio_bloques: 14,
+              tamano_fuente: 12},
+    titulo: {alineacion: 'left', tamano_fuente: 20,
+             h2_tamano: 16, espacio_antes: 18, espacio_despues: 8},
+    lista: {sangria: 30},
+    cita: {sangria: 40, fuente: 'serif'},
+    codigo: {fuente: 'mono', tamano: 10},
+    jitter: {x: 8, y: 6, rotacion: 1.5, ancho: 10, max_rotacion: 3},
+    errores_frecuentes: ['doble_espacio', 'espacio_antes_punto']
+  };
+}
+var perfil = profileDefault();
+
+/* Ejemplo Markdown construido por concatenación (sin backtick triple literal). */
+var FENCE = '```';
+document.getElementById('md').value =
+  '# Titulo de ejemplo\n\n' +
+  'Parrafo de ejemplo con texto generico.\n\n' +
+  '- uno\n- dos\n\n' +
+  '> cita de ejemplo\n\n' +
+  FENCE + '\n' +
+  'codigo\n' +
+  FENCE;
+
+/* RNG determinista (xorshift). Reproducible en JS; no idéntico a Python. */
+function seededRng(seed) {
+  var s = (seed | 0) >>> 0; if (s === 0) s = 1;
+  return function () {
+    s ^= s << 13; s >>>= 0; s ^= s >> 17; s ^= s << 5; s >>>= 0;
+    return (s >>> 0) / 4294967296;
+  };
+}
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, function (c) {
+    return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c];
+  });
+}
+function display(b) {
+  if (Array.isArray(b.contenido)) {
+    return b.contenido.map(function (x) { return '\u2022 ' + x; }).join('\n');
+  }
+  return b.contenido;
+}
+function render() {
+  var pg = perfil.pagina;
+  canvas.style.width = pg.ancho + 'px';
+  canvas.style.height = pg.alto + 'px';
+  canvas.innerHTML = '';
+  blocks.forEach(function (b) {
+    var el = document.createElement('div');
+    el.className = 'block ' + b.tipo + (b.id === selected ? ' sel' : '');
+    el.style.left = b.x + 'px'; el.style.top = b.y + 'px';
+    el.style.width = b.ancho + 'px'; el.style.height = b.alto + 'px';
+    el.style.transform = 'rotate(' + b.rotacion + 'deg) scale(' + b.escala + ')';
+    el.dataset.id = b.id;
+    el.textContent = display(b);
+    canvas.appendChild(el);
+  });
+}
+
+/* --- drag (mouse + touch) --- */
+var drag = null;
+function getPoint(e) {
+  var r = canvas.getBoundingClientRect();
+  var t = (e.touches && e.touches[0]) ? e.touches[0] : e;
+  return {x: t.clientX - r.left, y: t.clientY - r.top};
+}
+function startDrag(e) {
+  var el = e.target.closest && e.target.closest('.block');
+  if (!el) { selected = null; render(); updateSelPanel(); return; }
+  selected = el.dataset.id;
+  var b = blocks.find(function (x) { return x.id === selected; });
+  var p = getPoint(e);
+  drag = {id: selected, ox: p.x - b.x, oy: p.y - b.y};
+  e.preventDefault();
+  render(); updateSelPanel();
+}
+function onMove(e) {
+  if (!drag) return;
+  var b = blocks.find(function (x) { return x.id === drag.id; });
+  if (!b) return;
+  var p = getPoint(e);
+  b.x = p.x - drag.ox; b.y = p.y - drag.oy;
+  render(); e.preventDefault();
+}
+document.addEventListener('mousedown', startDrag);
+document.addEventListener('touchstart', startDrag, {passive: false});
+document.addEventListener('mousemove', onMove);
+document.addEventListener('touchmove', onMove, {passive: false});
+document.addEventListener('mouseup', function () { drag = null; });
+document.addEventListener('touchend', function () { drag = null; });
+
+/* --- panel --- */
+function updateSelPanel() {
+  var sp = document.getElementById('sel-panel');
+  if (!selected) { sp.textContent = 'Selecciona un bloque'; return; }
+  var b = blocks.find(function (x) { return x.id === selected; });
+  if (!b) { sp.textContent = 'Selecciona un bloque'; return; }
+  var c = Array.isArray(b.contenido) ? b.contenido.join('\n') : b.contenido;
+  sp.innerHTML =
+    '<label>id <input value="' + esc(b.id) + '" disabled></label>' +
+    '<label>tipo <input value="' + esc(b.tipo) + '" disabled></label>' +
+    '<label>x <input data-k="x" type="number" step="1" value="' + b.x + '"></label>' +
+    '<label>y <input data-k="y" type="number" step="1" value="' + b.y + '"></label>' +
+    '<label>ancho <input data-k="ancho" type="number" step="1" value="' + b.ancho + '"></label>' +
+    '<label>alto <input data-k="alto" type="number" step="1" value="' + b.alto + '"></label>' +
+    '<label>rotacion <input data-k="rotacion" type="number" step="0.5" value="' + b.rotacion + '"></label>' +
+    '<label>escala <input data-k="escala" type="number" step="0.05" value="' + b.escala + '"></label>' +
+    '<label>contenido <textarea data-k="contenido">' + esc(c) + '</textarea></label>' +
+    '<button onclick="delBlock()">Eliminar bloque</button>';
+  sp.querySelectorAll('[data-k]').forEach(function (inp) {
+    inp.addEventListener('change', function () {
+      var k = inp.dataset.k, v = inp.value;
+      if (k === 'contenido') { if (Array.isArray(b.contenido)) v = v.split('\n'); }
+      else v = parseFloat(v);
+      b[k] = v; render();
+    });
+  });
+}
+function addBlock(tipo) {
+  var b = {id: 'b' + Math.random().toString(36).slice(2, 9), tipo: tipo,
+           x: perfil.margenes.izq, y: perfil.margenes.sup,
+           ancho: 400, alto: 40, rotacion: 0, escala: 1,
+           contenido: tipo === 'lista' ? ['elemento'] : 'texto',
+           estilo: {fuente: 'sans', tamano: 12, alineacion: 'left', sangria: 0}};
+  blocks.push(b); selected = b.id; render(); updateSelPanel();
+}
+function delBlock() {
+  if (!selected) return;
+  blocks = blocks.filter(function (x) { return x.id !== selected; });
+  selected = null; render(); updateSelPanel();
+}
+
+/* --- parser markdown minimo (espejo simplificado de Python) --- */
+function mk(tipo, contenido, x, y, ancho, alto, nivel) {
+  var fuente = tipo === 'codigo' ? perfil.codigo.fuente
+             : (tipo === 'cita' ? perfil.cita.fuente : 'sans');
+  var tam = tipo === 'titulo'
+      ? (nivel === 1 ? perfil.titulo.tamano_fuente : perfil.titulo.h2_tamano)
+      : (tipo === 'codigo' ? perfil.codigo.tamano : perfil.parrafo.tamano_fuente);
+  var sangria = tipo === 'parrafo' ? perfil.parrafo.sangria
+              : (tipo === 'lista' ? perfil.lista.sangria
+              : (tipo === 'cita' ? perfil.cita.sangria : 0));
+  var alin = tipo === 'titulo' ? perfil.titulo.alineacion : 'left';
+  return {id: 'b' + Math.random().toString(36).slice(2, 9), tipo: tipo,
+          x: x, y: y, ancho: ancho, alto: alto,
+          rotacion: 0, escala: 1, contenido: contenido,
+          estilo: {fuente: fuente, tamano: tam, alineacion: alin,
+                   sangria: sangria, nivel: nivel}};
+}
+function parseMd(md) {
+  var lines = md.split('\n'), out = [];
+  var m = perfil.margenes, pg = perfil.pagina;
+  var xMin = m.izq, anchoMax = pg.ancho - m.der - m.izq;
+  var y = m.sup, i = 0;
+  while (i < lines.length) {
+    var ln = lines[i], s = ln.trim();
+    if (s.indexOf(FENCE) === 0) {
+      i++; var code = [];
+      while (i < lines.length && lines[i].trim().indexOf(FENCE) !== 0) {
+        code.push(lines[i]); i++;
+      }
+      if (i < lines.length) i++;
+      var hC = Math.max(1, code.length) * (perfil.codigo.tamano * 1.2);
+      out.push(mk('codigo', code.join('\n'), xMin, y, anchoMax, hC));
+      y += hC + perfil.parrafo.espacio_bloques; continue;
+    }
+    if (s === '---') {
+      out.push(mk('separador', '', xMin, y, anchoMax, 4));
+      y += 4 + perfil.parrafo.espacio_bloques; i++; continue;
+    }
+    if (ln.indexOf('## ') === 0) {
+      var h2 = perfil.titulo.h2_tamano * 1.4;
+      out.push(mk('titulo', ln.slice(3).trim(), xMin, y, anchoMax * 0.85, h2, 2));
+      y += perfil.titulo.espacio_antes + h2 + perfil.titulo.espacio_despues;
+      i++; continue;
+    }
+    if (ln.indexOf('# ') === 0) {
+      var h1 = perfil.titulo.tamano_fuente * 1.4;
+      out.push(mk('titulo', ln.slice(2).trim(), xMin, y, anchoMax * 0.9, h1, 1));
+      y += perfil.titulo.espacio_antes + h1 + perfil.titulo.espacio_despues;
+      i++; continue;
+    }
+    if (ln.indexOf('> ') === 0) {
+      var q = [];
+      while (i < lines.length && lines[i].indexOf('> ') === 0) {
+        q.push(lines[i].slice(2).trim()); i++;
+      }
+      var anchoQ = anchoMax - perfil.cita.sangria;
+      out.push(mk('cita', q.join(' '), xMin + perfil.cita.sangria, y, anchoQ,
+                  perfil.parrafo.tamano_fuente * 1.2));
+      y += perfil.parrafo.tamano_fuente * 1.2 + perfil.parrafo.espacio_bloques;
+      continue;
+    }
+    if (/^\s*[-*] /.test(ln)) {
+      var items = [];
+      while (i < lines.length && /^\s*[-*] /.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*[-*] /, '')); i++;
+      }
+      var anchoL = anchoMax - perfil.lista.sangria;
+      var hL = Math.max(1, items.length) *
+               (perfil.parrafo.tamano_fuente * 1.2 + perfil.parrafo.espacio_renglones);
+      out.push(mk('lista', items, xMin + perfil.lista.sangria, y, anchoL, hL));
+      y += hL + perfil.parrafo.espacio_bloques; continue;
+    }
+    if (s === '') { i++; continue; }
+    var para = [s]; i++;
+    while (i < lines.length) {
+      var l2 = lines[i], s2 = l2.trim();
+      if (s2 === '' || s2.indexOf('#') === 0 || s2.indexOf('>') === 0 ||
+          s2.indexOf(FENCE) === 0 || /^\s*[-*] /.test(l2) || s2 === '---') break;
+      para.push(s2); i++;
+    }
+    var text = para.join(' ');
+    var lr = Math.max(1, perfil.parrafo.long_renglon);
+    var nl = Math.max(1, Math.ceil(text.length / lr));
+    var hP = nl * (perfil.parrafo.tamano_fuente * 1.2 +
+                   perfil.parrafo.espacio_renglones);
+    var anchoP = anchoMax - perfil.parrafo.sangria;
+    out.push(mk('parrafo', text, xMin + perfil.parrafo.sangria, y, anchoP, hP));
+    y += hP + perfil.parrafo.espacio_bloques;
+  }
+  return out;
+}
+
+/* --- jitter acotado + clamp a margenes; no autocorrige errores --- */
+function jitter(seed) {
+  var rng = seededRng(seed);
+  var J = perfil.jitter, m = perfil.margenes, pg = perfil.pagina;
+  var xMin = m.izq, xMax = pg.ancho - m.der;
+  blocks.forEach(function (b) {
+    b.x += (rng() - 0.5) * 2 * J.x;
+    b.y += (rng() - 0.5) * 2 * J.y;
+    b.rotacion += (rng() - 0.5) * 2 * J.rotacion;
+    if (J.max_rotacion) {
+      b.rotacion = Math.max(-J.max_rotacion,
+                   Math.min(J.max_rotacion, b.rotacion));
+    }
+    b.ancho = Math.max(40, b.ancho + (rng() - 0.5) * J.ancho);
+    b.x = Math.max(xMin, Math.min(xMax - b.ancho, b.x));
+    b.y = Math.max(m.sup, b.y);
+  });
+  /* evita solape vertical grave: y >= fin del bloque anterior + espacio */
+  for (var k = 1; k < blocks.length; k++) {
+    var prev = blocks[k - 1], cur = blocks[k];
+    var minY = prev.y + prev.alto + perfil.parrafo.espacio_bloques * 0.5;
+    if (cur.y < minY) cur.y = minY;
+  }
+}
+function regen() {
+  var md = document.getElementById('md').value;
+  var seed = parseInt(document.getElementById('seed').value, 10) || 0;
+  blocks = parseMd(md);
+  jitter(seed);
+  selected = null; render(); updateSelPanel();
+}
+
+/* --- JSON: {blocks, perfil} --- */
+function exportJSON() {
+  document.getElementById('jsonarea').value =
+    JSON.stringify({blocks: blocks, perfil: perfil}, null, 2);
+}
+function downloadJSON() {
+  var blob = new Blob(
+    [JSON.stringify({blocks: blocks, perfil: perfil}, null, 2)],
+    {type: 'application/json'});
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement('a');
+  a.href = url; a.download = 'layout.json'; a.click();
+  URL.revokeObjectURL(url);
+}
+function importText() { loadJSON(document.getElementById('jsonarea').value); }
+function importFile() {
+  var f = document.getElementById('file').files[0];
+  if (!f) return;
+  var r = new FileReader();
+  r.onload = function () { loadJSON(r.result); };
+  r.readAsText(f);
+}
+function loadJSON(txt) {
+  try {
+    var d = JSON.parse(txt);
+    blocks = d.blocks || [];
+    if (d.perfil) perfil = d.perfil;
+    selected = null; render(); updateSelPanel();
+  } catch (e) { alert('JSON invalido: ' + e.message); }
+}
+render();
+</script>
+</body>
+</html>
