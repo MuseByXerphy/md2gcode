@@ -12,3 +12,8 @@ Rama experimental; `main` se mantiene estable.
 
 ## Alcance
 El humanizador incluye el extractor de estructura: extraer la huella del usuario (letra y hábitos de estructura) es parte del humanizador. El editor es aparte.
+
+## Pendiente
+- Probar con escaneos reales del usuario (color, pluma negra, sin recortar).
+- Generar perfil_humanizador.json y validar contra páginas reales.
+- Captura táctil para orden de trazos; Graves solo si quedan defectos de orden.
