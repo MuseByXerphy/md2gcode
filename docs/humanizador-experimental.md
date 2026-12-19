@@ -9,3 +9,6 @@ Rama experimental; `main` se mantiene estable.
 - `captura/index.html`: captura táctil de trazos (x, y, t, pen up/down) exporta JSON.
 - `layout_editor/`: bloques vectoriales editables, perfil de hábitos de estructura, errores frecuentes conservados sin autocorrección, editor web de un archivo; pruebas 16/16.
 - Pendiente: conectar layout al G-code real, validar con escaneos reales, hábitos solo tras validación.
+
+## Alcance
+El humanizador incluye el extractor de estructura: extraer la huella del usuario (letra y hábitos de estructura) es parte del humanizador. El editor es aparte.
