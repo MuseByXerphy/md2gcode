@@ -109,7 +109,6 @@ from .console import configurar_consola
 from .ai_prompt import AI_SYSTEM_PROMPT, FIELDS_EXAMPLE
 from .api import FaltantesError, convert, convert_fields
 from .fonts import DEFAULT_FONT, FONTS, list_fonts
-from .gui import launch_gui
 from .jitter import HumanJitterConfig
 from .writers import _HAS_REPORTLAB
 
@@ -154,8 +153,6 @@ def main():
                     help="Muestra las tipografías disponibles y sale")
     ap.add_argument("--print-ai-prompt", action="store_true",
                     help="Imprime el prompt de sistema para la IA generadora de Markdown y sale")
-    ap.add_argument("--gui",            action="store_true",
-                    help="Abre la interfaz gráfica para ajustar parámetros y convertir")
 
     # ── relleno de formularios/formatos por coordenadas exactas ────────────
     ap.add_argument("--fields",         default=None,
@@ -215,13 +212,9 @@ def main():
         print(FIELDS_EXAMPLE)
         sys.exit(0)
 
-    if args.gui:
-        launch_gui()
-        sys.exit(0)
-
     if not args.input and not args.fields:
-        launch_gui()
-        sys.exit(0)
+        from .editor import main as editor_main
+        sys.exit(editor_main())
 
     if args.font not in FONTS:
         print(f"[!] Fuente desconocida: '{args.font}'")
@@ -303,3 +296,6 @@ def main():
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"[!] {exc}")
         sys.exit(1)
+
+if __name__ == "__main__":
+    main()
