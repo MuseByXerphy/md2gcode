@@ -1,40 +1,98 @@
-"""md2gcode.ink_segmentation — máscara de tinta, componentes, renglones y palabras.
+"""md2gcode.ink_segmentation — máscara de tinta (negra + azul), componentes,
+renglones y palabras.
 
 Núcleo solo stdlib. Acepta píxeles RGB (filas de tuplas (r,g,b)) o máscara
-binaria (filas de bool/int). Adaptador opcional con PIL (fuera del núcleo):
+binaria (filas de bool/int).
+
+Clasificación por píxel: `ink_color_of(r, g, b) -> "black" | "blue" | None`.
+La máscara resultante es la unión negra+azul; `include_blue=False` restringe
+a negra (para comparar con comportamiento anterior). Rejilla cian clara,
+margen rojo, magenta, blanco/papel y grises claros quedan fuera.
+
+Tabla de decisión (rangos RGB de ejemplo; el orden importa):
+
+    categoría      ejemplo RGB       resultado    regla (aprox.)
+    -----------    --------------    ---------    ------------------------------------------
+    blanco/papel   (240, 240, 240)   None         min(r,g,b) >= WHITE_MIN_CHANNEL
+    cian claro     (  0, 200, 200)   None         G,B >= cyan_min_gb  AND |G-B| <= 25
+                                                   AND R <= min(G,B) - cyan_r_margin
+                                                   AND luma >= 100
+    margen rojo    (200,  50,  50)   None         R >= 130 AND R - max(G,B) >= 40
+    magenta        (200,  50, 200)   None         R,B >= 110 AND |R-B| <= 50 AND G <= 110
+                                                   AND R-G >= 20 AND B-G >= 20
+    azul pluma     ( 30,  40, 140)   "blue"       B >= 70 AND B-R >= 40 AND B-G >= 12
+    azul medio     ( 60,  80, 180)   "blue"       AND (B-min(R,G))/B >= 0.20
+                                                   AND luma <= 170  (include_blue=True)
+    tinta negra    ( 60,  60,  60)   "black"      max(R,G,B) < dark_threshold
+                                                   AND max-min <= 45
+    gris claro     (190, 190, 190)   None         no cumple ninguna anterior
+
+Calibración sin escaneos: si en producción sobran/menguan píxeles azules,
+ajusta las constantes BLUE_MIN_B_MINUS_R (azul más o menos exigente),
+BLUE_MAX_LUMA (azul más claro admitido) y CYAN_MAX_GB_DIFF (separación
+cian/azul). Los umbrales son módulo-level: edítalos o impórtalos y
+sobrescríbelos antes de llamar a las funciones.
+
+Adaptador opcional con PIL (fuera del núcleo):
 
     from PIL import Image
     img = Image.open(path).convert("RGB")
     rows = [[img.getpixel((x, y)) for x in range(img.width)]
             for y in range(img.height)]
-
-Supuestos: rejilla cian (G y B altos, R bajo) se descarta; tinta = oscuro
-y no cian dominante. Umbrales configurables.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple, Any
+from typing import List, Optional, Tuple, Any, Union
 from collections import Counter
 
 __all__ = [
     "Component", "WordBox", "LineBox", "SegmentedPage",
-    "detect_ink_mask", "to_ink_mask", "connected_components",
-    "segment_lines", "segment_words", "estimate_baseline",
-    "estimate_x_height", "segment",
+    "ink_color_of", "detect_ink_mask", "to_ink_mask",
+    "connected_components", "segment_lines", "segment_words",
+    "estimate_baseline", "estimate_x_height", "segment",
+    "WHITE_MIN_CHANNEL", "BLACK_MAX_CHROMA",
+    "BLUE_MIN_B", "BLUE_MIN_B_MINUS_R", "BLUE_MIN_B_MINUS_G",
+    "BLUE_MIN_SATURATION", "BLUE_MAX_LUMA",
+    "CYAN_MAX_GB_DIFF", "CYAN_MIN_LUMA",
+    "RED_MIN_R", "RED_MIN_R_MINUS_MAX",
+    "MAGENTA_MIN_RB", "MAGENTA_MAX_RB_DIFF", "MAGENTA_MAX_G", "MAGENTA_MIN_GAP",
 ]
+
+# --------------------------------------------------------------------------
+# Constantes configurables (ver tabla en el docstring)
+# --------------------------------------------------------------------------
+WHITE_MIN_CHANNEL = 200          # min(r,g,b) >= esto  -> blanco/papel
+BLACK_MAX_CHROMA = 45            # max-min para considerarlo "negro sin color"
+
+BLUE_MIN_B = 70                  # canal B mínimo para azul
+BLUE_MIN_B_MINUS_R = 40          # B - R mínimo
+BLUE_MIN_B_MINUS_G = 12          # B - G mínimo (G no pegado a B)
+BLUE_MIN_SATURATION = 0.20       # (B - min(R,G)) / B
+BLUE_MAX_LUMA = 170.0            # luminancia máxima del azul (más alto = papel)
+
+CYAN_MAX_GB_DIFF = 25            # |G - B| máximo para cian (cerca uno de otro)
+CYAN_MIN_LUMA = 100.0            # cian claro tiene luma alta
+
+RED_MIN_R = 130                  # R mínimo para rojo
+RED_MIN_R_MINUS_MAX = 40         # R - max(G,B) mínimo
+
+MAGENTA_MIN_RB = 110             # R y B mínimos
+MAGENTA_MAX_RB_DIFF = 50         # |R - B| máximo (cercanos)
+MAGENTA_MAX_G = 110              # G máximo (bajo)
+MAGENTA_MIN_GAP = 20             # min(R-G, B-G) mínimo
 
 
 # --------------------------------------------------------------------------
-# Dataclasses
+# Dataclasses (API sin cambios)
 # --------------------------------------------------------------------------
 @dataclass
 class Component:
     label: int
-    bbox: Tuple[int, int, int, int]     # x0, y0, x1, y1 (exclusivo)
+    bbox: Tuple[int, int, int, int]
     area: int
-    pixels: List[Tuple[int, int]]       # (x, y) absolutos
+    pixels: List[Tuple[int, int]]
 
 
 @dataclass
@@ -42,7 +100,7 @@ class WordBox:
     line_index: int
     word_index: int
     bbox: Tuple[int, int, int, int]
-    components: List[int]               # labels de Component
+    components: List[int]
     text: Optional[str] = None
 
 
@@ -64,44 +122,136 @@ class SegmentedPage:
 
 
 # --------------------------------------------------------------------------
-# Detección de tinta
+# Utilidades de color
 # --------------------------------------------------------------------------
+def _luma(r: int, g: int, b: int) -> float:
+    return 0.299 * r + 0.587 * g + 0.114 * b
+
+
+def _is_white(r: int, g: int, b: int) -> bool:
+    return min(r, g, b) >= WHITE_MIN_CHANNEL
+
+
 def _is_cyan(r: int, g: int, b: int, cyan_min_gb: int, cyan_r_margin: int) -> bool:
-    return (g >= cyan_min_gb and b >= cyan_min_gb
-            and (r + cyan_r_margin) <= min(g, b))
+    if g < cyan_min_gb or b < cyan_min_gb:
+        return False
+    if abs(g - b) > CYAN_MAX_GB_DIFF:
+        return False
+    if r > min(g, b) - cyan_r_margin:
+        return False
+    if _luma(r, g, b) < CYAN_MIN_LUMA:
+        return False
+    return True
 
 
-def _is_dark(r: int, g: int, b: int, dark_threshold: int) -> bool:
-    return r < dark_threshold and g < dark_threshold and b < dark_threshold
+def _is_red(r: int, g: int, b: int) -> bool:
+    if r < RED_MIN_R:
+        return False
+    if r - max(g, b) < RED_MIN_R_MINUS_MAX:
+        return False
+    return True
 
 
+def _is_magenta(r: int, g: int, b: int) -> bool:
+    if r < MAGENTA_MIN_RB or b < MAGENTA_MIN_RB:
+        return False
+    if abs(r - b) > MAGENTA_MAX_RB_DIFF:
+        return False
+    if g > MAGENTA_MAX_G:
+        return False
+    if r - g < MAGENTA_MIN_GAP or b - g < MAGENTA_MIN_GAP:
+        return False
+    return True
+
+
+def _is_blue(r: int, g: int, b: int) -> bool:
+    if b < BLUE_MIN_B:
+        return False
+    if b - r < BLUE_MIN_B_MINUS_R:
+        return False
+    if b - g < BLUE_MIN_B_MINUS_G:
+        return False
+    if b <= 0:
+        return False
+    sat = (b - min(r, g)) / b
+    if sat < BLUE_MIN_SATURATION:
+        return False
+    if _luma(r, g, b) > BLUE_MAX_LUMA:
+        return False
+    return True
+
+
+def _is_black(r: int, g: int, b: int, dark_threshold: int) -> bool:
+    mx = max(r, g, b)
+    if mx >= dark_threshold:
+        return False
+    if mx - min(r, g, b) > BLACK_MAX_CHROMA:
+        return False
+    return True
+
+
+def ink_color_of(r: int, g: int, b: int,
+                 dark_threshold: int = 128,
+                 cyan_min_gb: int = 100,
+                 cyan_r_margin: int = 40,
+                 include_blue: bool = True) -> Optional[str]:
+    """Clasifica un píxel RGB: "black" | "blue" | None."""
+    if _is_white(r, g, b):
+        return None
+    if _is_cyan(r, g, b, cyan_min_gb, cyan_r_margin):
+        return None
+    if _is_red(r, g, b):
+        return None
+    if _is_magenta(r, g, b):
+        return None
+    if include_blue and _is_blue(r, g, b):
+        return "blue"
+    if _is_black(r, g, b, dark_threshold):
+        return "black"
+    return None
+
+
+# --------------------------------------------------------------------------
+# Máscaras
+# --------------------------------------------------------------------------
 def detect_ink_mask(pixels_rgb, dark_threshold: int = 128,
-                    cyan_min_gb: int = 100, cyan_r_margin: int = 40
-                    ) -> List[List[bool]]:
-    """Máscara de tinta negra descartando rejilla cian."""
+                    cyan_min_gb: int = 100, cyan_r_margin: int = 40,
+                    include_blue: bool = True,
+                    return_counts: bool = False
+                    ) -> Union[List[List[bool]], Tuple[List[List[bool]], dict]]:
+    """Máscara de tinta negra+azul descartando cian, rojo, magenta, blanco."""
     if not pixels_rgb or not pixels_rgb[0]:
         raise ValueError("detect_ink_mask: entrada vacía.")
     h = len(pixels_rgb)
     w = len(pixels_rgb[0])
     mask = [[False] * w for _ in range(h)]
+    counts = {"black": 0, "blue": 0, "excluded": 0}
     for y in range(h):
         row = pixels_rgb[y]
         for x in range(w):
             r, g, b = row[x]
-            if _is_dark(r, g, b, dark_threshold) and not _is_cyan(
-                    r, g, b, cyan_min_gb, cyan_r_margin):
+            color = ink_color_of(r, g, b, dark_threshold, cyan_min_gb,
+                                 cyan_r_margin, include_blue=include_blue)
+            if color is None:
+                counts["excluded"] += 1
+            else:
                 mask[y][x] = True
+                counts[color] += 1
+    if return_counts:
+        return mask, counts
     return mask
 
 
 def to_ink_mask(data, dark_threshold: int = 128, cyan_min_gb: int = 100,
-                cyan_r_margin: int = 40) -> List[List[bool]]:
+                cyan_r_margin: int = 40,
+                include_blue: bool = True) -> List[List[bool]]:
     """Acepta RGB (tuplas de 3) o máscara binaria."""
     if not data or not data[0]:
         raise ValueError("to_ink_mask: entrada vacía.")
     first = data[0][0]
     if isinstance(first, (tuple, list)) and len(first) == 3:
-        return detect_ink_mask(data, dark_threshold, cyan_min_gb, cyan_r_margin)
+        return detect_ink_mask(data, dark_threshold, cyan_min_gb,
+                               cyan_r_margin, include_blue=include_blue)
     return [[bool(v) for v in row] for row in data]
 
 
@@ -190,7 +340,6 @@ def estimate_baseline(mask: List[List[bool]], band: Tuple[int, int]) -> int:
 
 
 def estimate_x_height(components_in_line: List[Component]) -> float:
-    """Mediana de alturas de componentes, ignorando motas/acentos (<20% max)."""
     if not components_in_line:
         return 0.0
     heights = [c.bbox[3] - c.bbox[1] for c in components_in_line]
@@ -246,9 +395,15 @@ def segment(data, transcripts: Optional[List[Optional[str]]] = None,
             cyan_r_margin: int = 40, min_component_area: int = 3,
             min_line_height: int = 5, line_gap_merge: int = 8,
             word_gap_ratio: float = 0.7,
-            min_word_gap: int = 3) -> SegmentedPage:
-    """Segmenta página en componentes, renglones y palabras."""
-    mask = to_ink_mask(data, dark_threshold, cyan_min_gb, cyan_r_margin)
+            min_word_gap: int = 3,
+            include_blue: bool = True) -> SegmentedPage:
+    """Segmenta página en componentes, renglones y palabras.
+
+    Por defecto incluye tinta azul de pluma (include_blue=True). Con
+    include_blue=False se reproduce el comportamiento de solo negra.
+    """
+    mask = to_ink_mask(data, dark_threshold, cyan_min_gb, cyan_r_margin,
+                       include_blue=include_blue)
     components = connected_components(mask, min_area=min_component_area)
 
     cleaned = [[False] * len(mask[0]) for _ in range(len(mask))]
