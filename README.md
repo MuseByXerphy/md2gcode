@@ -263,3 +263,7 @@ abre primero un aviso (issue) y lo platicamos.
 ## Licencia
 
 MIT.
+## Pendiente en esta rama
+- Probar con escaneos reales y validar el perfil del humanizador.
+- Conectar el extractor de estructura al G-code.
+- Captura táctil para orden de trazos.
