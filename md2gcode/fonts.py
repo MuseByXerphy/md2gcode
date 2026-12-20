@@ -8,7 +8,6 @@ import hashlib
 import json
 import math
 import unicodedata
-import zlib
 from typing import Dict, List, Optional, Tuple
 
 try:
@@ -19,6 +18,7 @@ except ImportError:
 from . import config
 from .jitter import HUMAN_JITTER, HumanJitterConfig, humanize_glyph_points
 from .model import Segment, Stroke
+from .variantes import indice_variante, traducir_alias
 
 
 FONTS: Dict[str, Dict] = {
@@ -52,11 +52,6 @@ def list_fonts():
 
 
 _CUSTOM_FONT_CACHE: Dict[Tuple[str, str], dict] = {}
-_CUSTOM_ALIASES = {ord(k): v for k, v in {
-    "\u201c": '"', "\u201d": '"', "\u00ab": '"', "\u00bb": '"', "\u2018": "'",
-    "\u2019": "'", "\u00b4": "'", "`": "'", "\u2013": "-", "\u2014": "-",
-    "\u2212": "-", "\u2010": "-", "\u2026": "...", "\u00a0": " ", "\t": " ",
-}.items()}
 
 
 def _load_custom_font(fname: str) -> Optional[dict]:
@@ -175,12 +170,12 @@ class TextEngine:
         k = cap_h / float(cf.get("units_per_em", 1000))
         track = float(cf.get("tracking", 140)) * k
         space = float(cf.get("space_w", 420)) * k
-        t = text.translate(_CUSTOM_ALIASES)
+        t = traducir_alias(text)
         strokes: list = []
         recs: list = []
         word = 0
-        x, last_v = 0.0, {}
-        for pos, ch in enumerate(t):
+        x, last_v, ocurrencias = 0.0, {}, {}
+        for ch in t:
             if ch == " ":
                 x += space
                 word += 1
@@ -190,9 +185,9 @@ class TextEngine:
             g = glyphs.get(ch)
             if g is not None:
                 variants = g["variants"]
-                v = zlib.crc32(f"{seed}|{pos}|{t}".encode("utf-8")) % len(variants)
-                if len(variants) > 1 and last_v.get(ch) == v:
-                    v = (v + 1) % len(variants)
+                occ = ocurrencias.get(ch, 0)
+                ocurrencias[ch] = occ + 1
+                v = indice_variante(ch, occ, last_v.get(ch), len(variants), seed)
                 last_v[ch] = v
                 sts = [[(x + px * k, py * k) for px, py in st] for st in variants[v]]
                 strokes.extend(sts)
