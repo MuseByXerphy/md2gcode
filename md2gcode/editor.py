@@ -226,8 +226,13 @@ def main(argv: list[str] | None = None) -> int:
             messagebox.showerror("Error", str(exc))
             status_var.set("Error")
 
-    frame = ttk.Frame(root, padding=8)
-    frame.grid(row=0, column=0, sticky="nsew")
+    from . import editor_vistas
+
+    notebook = ttk.Notebook(root)
+    notebook.pack(fill="both", expand=True)
+
+    frame = ttk.Frame(notebook, padding=8)
+    notebook.add(frame, text="Documento")
 
     ttk.Label(frame, text="Documento").grid(row=0, column=0, sticky="w")
     ttk.Entry(frame, textvariable=doc_var, width=40).grid(row=0, column=1)
@@ -253,6 +258,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     ttk.Label(frame, textvariable=status_var).grid(
         row=8, column=0, columnspan=3, sticky="w"
+    )
+
+    notebook.add(
+        editor_vistas.construir_pestana_lienzo(
+            notebook, tk, ttk, filedialog, messagebox
+        ),
+        text="Lienzo en vivo",
+    )
+    notebook.add(
+        editor_vistas.construir_pestana_coordenadas(
+            notebook, tk, ttk, filedialog, messagebox
+        ),
+        text="Coordenadas",
     )
 
     root.mainloop()

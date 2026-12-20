@@ -263,7 +263,30 @@ abre primero un aviso (issue) y lo platicamos.
 ## Licencia
 
 MIT.
+## Editor en esta rama
+
+La interfaz tiene tres pestañas: Documento (cargar documento, ajustar
+parámetros, generar PDF), Lienzo en vivo y Coordenadas.
+
+- Lienzo en vivo: al teclear se predice la variante de cada glifo con la
+  misma regla que usa el motor al generar (variante por ocurrencia del
+  carácter, estable al anexar texto, sin repetir la variante inmediata del
+  mismo carácter). Recalcula solo las líneas cambiadas, con caché y espera
+  breve tras teclear; el motor no se invoca por tecla. Carga tu
+  `mi_letra.json` para ver tu letra; sin fuente se ven cajas y los glifos
+  faltantes se listan.
+- Coordenadas: carga un PDF o escaneo como guía, escribe el tamaño físico
+  de la hoja en mm si hace falta (manda sobre el dpi) y haz clic donde va
+  cada texto. Genera campos en mm con origen en la esquina inferior
+  izquierda e `y` en la línea base, exportables a JSON en el formato que
+  ya acepta el relleno por coordenadas. La imagen de guía se muestra de
+  fondo; el PDF no se dibuja, solo se usan sus dimensiones y rotación.
+  Esto da coordenadas nominales sobre la guía: la coincidencia física al
+  imprimir sobre la hoja real depende de la calibración de registro
+  escáner-impresora y de una prueba impresa al 100 %.
+
 ## Pendiente en esta rama
-- Lienzo en vivo con variante predicha.
-- Relleno de coordenadas desde PDF o escaneo.
 - Conectar bloques al G-code real.
+- Validación física 1:1 del relleno de coordenadas con impresora y
+  escáner reales.
+- Al girar la hoja guía, los campos ya creados no giran con ella.
