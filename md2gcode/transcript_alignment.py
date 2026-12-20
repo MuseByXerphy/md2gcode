@@ -1,7 +1,17 @@
 """md2gcode.transcript_alignment — alineación transcripción fuente vs escaneo.
 
-Sin OCR: la abreviatura se infiere por longitud estimada desde ancho/x-height
-y nº de componentes; la etiqueta conserva el token fuente original.
+Sin OCR: la abreviatura se infiere por longitud estimada. La etiqueta conserva
+el token fuente original.
+
+Dos modos de uso:
+- align_lines(source_lines, scan_lines): una hoja aislada (legado).
+- align_document(source_lines, sheets): documento completo con cursor monótono
+  entre hojas. La hoja k empieza donde terminó la k-1, nunca retrocede ni
+  reinicia. La fuente posterior a lo consumido queda pendiente para las hojas
+  siguientes. Solo se marca omitido lo saltado dentro del tramo consumido o
+  entre hojas (con ancla posterior que lo confirma). Al terminar el documento,
+  el resto no consumido se reporta como total_not_covered (distinguido de
+  omitido en conteos).
 """
 
 from __future__ import annotations
@@ -15,10 +25,13 @@ __all__ = [
     "ScanWord", "ScanLine",
     "from_segmented_page", "normalize_for_compare", "estimate_written_chars",
     "AlignmentRecord", "AlignmentResult", "WordAlignResult",
-    "align_words", "align_lines",
+    "SheetAlignment", "DocumentAlignmentResult",
+    "align_words", "align_lines", "align_document",
     "corrected_transcript", "eligible_bigrams",
+    "document_corrected_transcript", "document_eligible_bigrams",
     "save_alignment_report", "load_alignment_report",
     "save_corrected_transcript", "load_corrected_transcript",
+    "save_document_report", "load_document_report",
     "OMIT_LINE_COST", "EXTRA_LINE_COST", "MERGE_LINE_COST", "SPLIT_LINE_COST",
     "OMIT_WORD_COST", "EXTRA_WORD_COST", "MERGE_WORD_COST", "SPLIT_WORD_COST",
     "SUBS_COST", "ABBREV_UNIT_COST", "EXACT_TOLERANCE_RATIO",
@@ -45,11 +58,11 @@ ABBREV_UNIT_COST = 0.3
 EXACT_TOLERANCE_RATIO = 0.15
 ABBREV_RATIO_THRESHOLD = 0.7
 
-CHAR_WIDTH_RATIO = 0.6          # ancho medio de carácter / x_height
-CHAR_COMPONENT_RATIO = 1.0      # componentes medios / carácter
+CHAR_WIDTH_RATIO = 0.6
+CHAR_COMPONENT_RATIO = 1.0
 CHAR_WIDTH_WEIGHT = 0.7
 CHAR_COMPONENT_WEIGHT = 0.3
-TINY_TIE_COST = 0.01            # desempate: match con |est-L| menor gana
+TINY_TIE_COST = 0.01
 
 
 # --------------------------------------------------------------------------
@@ -84,7 +97,7 @@ class AlignmentRecord:
     source_text: Optional[str]
     scan_line: Optional[int]
     scan_word: Optional[int]
-    state: str               # exacto|omitido|abreviado|extra|fusionado|partido|dudoso
+    state: str
     confidence: float
     estimated_chars: int
     estimated_text: Optional[str]
@@ -105,8 +118,27 @@ class AlignmentResult:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass
+class SheetAlignment:
+    label: str
+    alignment: AlignmentResult
+    cursor_inicial: int
+    cursor_final: int
+    source_lines_consumed: int
+    n_scan_lines: int = 0
+
+
+@dataclass
+class DocumentAlignmentResult:
+    sheets: List[SheetAlignment] = field(default_factory=list)
+    total_consumed: int = 0
+    total_not_covered: int = 0
+    total_source_lines: int = 0
+    version: str = "1.0"
+
+
 # --------------------------------------------------------------------------
-# Adaptador desde SegmentedPage / LineBox / WordBox (solo getattr)
+# Adaptador desde SegmentedPage (solo getattr)
 # --------------------------------------------------------------------------
 def from_segmented_page(page) -> List[ScanLine]:
     lines_out: List[ScanLine] = []
@@ -141,7 +173,7 @@ def from_segmented_page(page) -> List[ScanLine]:
 
 
 # --------------------------------------------------------------------------
-# Normalización (solo para comparar; la etiqueta conserva el original)
+# Normalización y estimación
 # --------------------------------------------------------------------------
 def normalize_for_compare(token: str) -> str:
     if not token:
@@ -171,7 +203,7 @@ def estimate_written_chars(sw: ScanWord) -> float:
 
 
 # --------------------------------------------------------------------------
-# Costo de match palabra fuente <-> ScanWord
+# Costo de match
 # --------------------------------------------------------------------------
 def _match_cost(src_norm: str, sw: ScanWord) -> Tuple[float, str, float, int]:
     L = len(src_norm)
@@ -194,7 +226,7 @@ def _match_cost(src_norm: str, sw: ScanWord) -> Tuple[float, str, float, int]:
 
 
 # --------------------------------------------------------------------------
-# Alineación de palabras (Needleman-Wunsch con merge/split)
+# Alineación de palabras
 # --------------------------------------------------------------------------
 def align_words(src_tokens: List[Tuple[int, int, str]],
                 scn_words: List[ScanWord]) -> WordAlignResult:
@@ -207,8 +239,6 @@ def align_words(src_tokens: List[Tuple[int, int, str]],
     back = [[None] * (m + 1) for _ in range(n + 1)]
     dp[0][0] = 0.0
 
-    # Orden de evaluación: omit, extra, match, merge, split.
-    # En empates, omit/extra ganan -> se prefiere match lo más a la izquierda.
     for i in range(n + 1):
         for j in range(m + 1):
             if i == 0 and j == 0:
@@ -219,22 +249,19 @@ def align_words(src_tokens: List[Tuple[int, int, str]],
             if i >= 1:
                 c = dp[i - 1][j] + OMIT_WORD_COST
                 if c < best:
-                    best = c
-                    best_op = ('omit',)
+                    best = c; best_op = ('omit',)
 
             if j >= 1:
                 c = dp[i][j - 1] + EXTRA_WORD_COST
                 if c < best:
-                    best = c
-                    best_op = ('extra',)
+                    best = c; best_op = ('extra',)
 
             if i >= 1 and j >= 1:
                 cost, state, conf, chars = _match_cost(
                     src_norms[i - 1], scn_words[j - 1])
                 c = dp[i - 1][j - 1] + cost
                 if c < best:
-                    best = c
-                    best_op = ('match', state, conf, chars)
+                    best = c; best_op = ('match', state, conf, chars)
 
             if i >= 2 and j >= 1:
                 merged = src_norms[i - 2] + src_norms[i - 1]
@@ -242,8 +269,7 @@ def align_words(src_tokens: List[Tuple[int, int, str]],
                     merged, scn_words[j - 1])
                 c = dp[i - 2][j - 1] + cost + MERGE_WORD_COST
                 if c < best:
-                    best = c
-                    best_op = ('merge', state, conf, chars)
+                    best = c; best_op = ('merge', state, conf, chars)
 
             if i >= 1 and j >= 2:
                 sw1, sw2 = scn_words[j - 2], scn_words[j - 1]
@@ -260,13 +286,11 @@ def align_words(src_tokens: List[Tuple[int, int, str]],
                     src_norms[i - 1], pseudo)
                 c = dp[i - 1][j - 2] + cost + SPLIT_WORD_COST
                 if c < best:
-                    best = c
-                    best_op = ('split', state, conf, chars)
+                    best = c; best_op = ('split', state, conf, chars)
 
             dp[i][j] = best
             back[i][j] = best_op
 
-    # Backtrack
     ops = []
     i, j = n, m
     while i > 0 or j > 0:
@@ -275,20 +299,15 @@ def align_words(src_tokens: List[Tuple[int, int, str]],
             break
         kind = op[0]
         if kind == 'match':
-            ops.append(('match', i - 1, j - 1, op))
-            i -= 1; j -= 1
+            ops.append(('match', i - 1, j - 1, op)); i -= 1; j -= 1
         elif kind == 'omit':
-            ops.append(('omit', i - 1, None, None))
-            i -= 1
+            ops.append(('omit', i - 1, None, None)); i -= 1
         elif kind == 'extra':
-            ops.append(('extra', None, j - 1, None))
-            j -= 1
+            ops.append(('extra', None, j - 1, None)); j -= 1
         elif kind == 'merge':
-            ops.append(('merge', (i - 2, i - 1), j - 1, op))
-            i -= 2; j -= 1
+            ops.append(('merge', (i - 2, i - 1), j - 1, op)); i -= 2; j -= 1
         elif kind == 'split':
-            ops.append(('split', i - 1, (j - 2, j - 1), op))
-            i -= 1; j -= 2
+            ops.append(('split', i - 1, (j - 2, j - 1), op)); i -= 1; j -= 2
     ops.reverse()
 
     records: List[AlignmentRecord] = []
@@ -379,7 +398,7 @@ def align_words(src_tokens: List[Tuple[int, int, str]],
 
 
 # --------------------------------------------------------------------------
-# Alineación de líneas
+# Alineación de líneas (hoja aislada; legado)
 # --------------------------------------------------------------------------
 def align_lines(source_lines: List[str],
                 scan_lines: List[ScanLine]) -> AlignmentResult:
@@ -413,22 +432,19 @@ def align_lines(source_lines: List[str],
             if i >= 1:
                 c = dp[i - 1][j] + OMIT_LINE_COST
                 if c < best:
-                    best = c
-                    best_op = ('omit_line', i - 1, None, None)
+                    best = c; best_op = ('omit_line', i - 1, None, None)
 
             if j >= 1:
                 c = dp[i][j - 1] + EXTRA_LINE_COST
                 if c < best:
-                    best = c
-                    best_op = ('extra_line', None, j - 1, None)
+                    best = c; best_op = ('extra_line', None, j - 1, None)
 
             if i >= 1 and j >= 1:
                 wr = align_words(source_tokens_per_line[i - 1],
                                  scan_lines[j - 1].words)
                 c = dp[i - 1][j - 1] + wr.total_cost
                 if c < best:
-                    best = c
-                    best_op = ('match', i - 1, j - 1, wr)
+                    best = c; best_op = ('match', i - 1, j - 1, wr)
 
             if i >= 2 and j >= 1:
                 combined = (source_tokens_per_line[i - 2]
@@ -436,8 +452,7 @@ def align_lines(source_lines: List[str],
                 wr = align_words(combined, scan_lines[j - 1].words)
                 c = dp[i - 2][j - 1] + wr.total_cost + MERGE_LINE_COST
                 if c < best:
-                    best = c
-                    best_op = ('merge_lines', (i - 2, i - 1), j - 1, wr)
+                    best = c; best_op = ('merge_lines', (i - 2, i - 1), j - 1, wr)
 
             if i >= 1 and j >= 2:
                 combined_words = (list(scan_lines[j - 2].words)
@@ -446,13 +461,11 @@ def align_lines(source_lines: List[str],
                                  combined_words)
                 c = dp[i - 1][j - 2] + wr.total_cost + SPLIT_LINE_COST
                 if c < best:
-                    best = c
-                    best_op = ('split_lines', i - 1, (j - 2, j - 1), wr)
+                    best = c; best_op = ('split_lines', i - 1, (j - 2, j - 1), wr)
 
             dp[i][j] = best
             back[i][j] = best_op
 
-    # Backtrack
     ops = []
     i, j = n, m
     while i > 0 or j > 0:
@@ -508,18 +521,119 @@ def align_lines(source_lines: List[str],
 
 
 # --------------------------------------------------------------------------
-# Transcripción corregida (solo lo escrito) y bigramas elegibles
+# Alineación por documento con cursor monótono
+# --------------------------------------------------------------------------
+_CONSUMED_STATES = ('exacto', 'abreviado', 'fusionado', 'partido', 'dudoso')
+
+
+def _trim_and_shift(result: AlignmentResult, cursor: int
+                    ) -> Tuple[AlignmentResult, int]:
+    """Recorta omisiones de cola (quedan pendientes) y desplaza source_line
+    a índices de documento. Devuelve (resultado, nuevo_cursor)."""
+    last_consumed = -1
+    for r in result.records:
+        if r.source_line is not None and r.state in _CONSUMED_STATES:
+            if r.source_line > last_consumed:
+                last_consumed = r.source_line
+
+    if last_consumed < 0:
+        trimmed = [r for r in result.records if r.state == 'extra']
+        new_cursor = cursor
+    else:
+        cutoff = last_consumed + 1
+        trimmed = [r for r in result.records
+                   if r.source_line is None or r.source_line < cutoff]
+        new_cursor = cursor + cutoff
+
+    shifted: List[AlignmentRecord] = []
+    for r in trimmed:
+        if r.source_line is not None:
+            shifted.append(AlignmentRecord(
+                source_line=r.source_line + cursor,
+                source_word=r.source_word,
+                source_text=r.source_text,
+                scan_line=r.scan_line,
+                scan_word=r.scan_word,
+                state=r.state,
+                confidence=r.confidence,
+                estimated_chars=r.estimated_chars,
+                estimated_text=r.estimated_text,
+                omitted_chars=list(r.omitted_chars),
+            ))
+        else:
+            shifted.append(r)
+
+    counts: Dict[str, int] = {}
+    for r in shifted:
+        counts[r.state] = counts.get(r.state, 0) + 1
+
+    return AlignmentResult(records=shifted, counts=counts), new_cursor
+
+
+def align_document(source_lines: List[str],
+                   sheets: List[Any],
+                   window_lines: int = 20,
+                   search_margin: int = 10) -> DocumentAlignmentResult:
+    """Alinea secuencialmente hojas contra la fuente con cursor monótono.
+
+    sheets: lista ordenada de hojas. Cada hoja puede ser:
+    - list[ScanLine], o
+    - tupla (label: str, list[ScanLine]).
+    """
+    if source_lines is None:
+        source_lines = []
+    source_lines = list(source_lines)
+    if sheets is None:
+        sheets = []
+    sheets = list(sheets)
+
+    n_source = len(source_lines)
+    cursor = 0
+    sheet_alignments: List[SheetAlignment] = []
+    effective_window = max(1, window_lines) + max(0, search_margin)
+
+    for idx, sheet in enumerate(sheets):
+        if (isinstance(sheet, tuple) and len(sheet) == 2
+                and isinstance(sheet[0], str)):
+            label, scan_lines = sheet
+        else:
+            label = f"hoja_{idx + 1:02d}"
+            scan_lines = sheet
+        scan_lines = list(scan_lines) if scan_lines else []
+        n_scan = len(scan_lines)
+
+        cursor_inicial = cursor
+        window_end = min(cursor + effective_window, n_source)
+        window = source_lines[cursor:window_end]
+
+        raw = align_lines(window, scan_lines)
+        result, cursor_final = _trim_and_shift(raw, cursor)
+
+        sheet_alignments.append(SheetAlignment(
+            label=label,
+            alignment=result,
+            cursor_inicial=cursor_inicial,
+            cursor_final=cursor_final,
+            source_lines_consumed=cursor_final - cursor_inicial,
+            n_scan_lines=n_scan,
+        ))
+        cursor = cursor_final
+
+    return DocumentAlignmentResult(
+        sheets=sheet_alignments,
+        total_consumed=cursor,
+        total_not_covered=n_source - cursor,
+        total_source_lines=n_source,
+    )
+
+
+# --------------------------------------------------------------------------
+# Transcripción corregida y bigramas
 # --------------------------------------------------------------------------
 def corrected_transcript(alignment: AlignmentResult,
                          n_scan_lines: Optional[int] = None,
                          min_confidence: float = 0.5
                          ) -> List[List[str]]:
-    """Por renglón escaneado: lista de palabras realmente escritas.
-
-    - exacto: palabra fuente completa.
-    - abreviado: solo el prefijo escrito; el resto se descarta.
-    - omitido / extra / dudoso con baja confianza: excluidos.
-    """
     by_scan: Dict[int, List[Tuple[int, str]]] = {}
     max_scan = -1
     for r in alignment.records:
@@ -544,12 +658,6 @@ def corrected_transcript(alignment: AlignmentResult,
 
 def eligible_bigrams(corrected: List[List[str]]
                      ) -> List[Tuple[str, int, int]]:
-    """Bigramas (normalizados) SOLO dentro de palabras escritas.
-
-    No cruza fronteras de palabra ni de renglón; una omisión ya rompió la
-    palabra en la transcripción corregida, así que no hay bigramas que la
-    crucen.
-    """
     out: List[Tuple[str, int, int]] = []
     for li, words in enumerate(corrected):
         for wi, word in enumerate(words):
@@ -557,6 +665,33 @@ def eligible_bigrams(corrected: List[List[str]]
             for k in range(len(norm) - 1):
                 out.append((norm[k:k + 2], li, wi))
     return out
+
+
+def document_corrected_transcript(doc: DocumentAlignmentResult,
+                                  min_confidence: float = 0.5
+                                  ) -> List[List[List[str]]]:
+    """Transcripción corregida por hoja (lista de hojas). Cada hoja es
+    lista de renglones; cada renglón es lista de palabras escritas."""
+    result: List[List[List[str]]] = []
+    for sheet in doc.sheets:
+        result.append(corrected_transcript(
+            sheet.alignment, n_scan_lines=sheet.n_scan_lines,
+            min_confidence=min_confidence))
+    return result
+
+
+def document_eligible_bigrams(doc: DocumentAlignmentResult,
+                              min_confidence: float = 0.5
+                              ) -> List[Tuple[str, int, int]]:
+    """Bigramas elegibles del documento: solo dentro de palabras escritas y
+    dentro de una hoja (no cruzan fronteras de hoja ni omisiones)."""
+    bigrams: List[Tuple[str, int, int]] = []
+    for sheet in doc.sheets:
+        corrected = corrected_transcript(
+            sheet.alignment, n_scan_lines=sheet.n_scan_lines,
+            min_confidence=min_confidence)
+        bigrams.extend(eligible_bigrams(corrected))
+    return bigrams
 
 
 # --------------------------------------------------------------------------
@@ -595,3 +730,67 @@ def load_corrected_transcript(path: str) -> List[List[str]]:
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     return [list(line) for line in data.get("lines", [])]
+
+
+def _alignment_to_dict(a: AlignmentResult) -> Dict[str, Any]:
+    return {
+        "version": a.version,
+        "records": [asdict(r) for r in a.records],
+        "counts": a.counts,
+        "metadata": a.metadata,
+    }
+
+
+def _alignment_from_dict(d: Dict[str, Any]) -> AlignmentResult:
+    records = [AlignmentRecord(**r) for r in d.get("records", [])]
+    return AlignmentResult(
+        records=records,
+        counts=d.get("counts", {}),
+        version=d.get("version", "1.0"),
+        metadata=d.get("metadata", {}),
+    )
+
+
+def save_document_report(doc: DocumentAlignmentResult, path: str) -> None:
+    data = {
+        "version": doc.version,
+        "sheets": [
+            {
+                "label": s.label,
+                "alignment": _alignment_to_dict(s.alignment),
+                "cursor_inicial": s.cursor_inicial,
+                "cursor_final": s.cursor_final,
+                "source_lines_consumed": s.source_lines_consumed,
+                "n_scan_lines": s.n_scan_lines,
+            }
+            for s in doc.sheets
+        ],
+        "total_consumed": doc.total_consumed,
+        "total_not_covered": doc.total_not_covered,
+        "total_source_lines": doc.total_source_lines,
+    }
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+
+
+def load_document_report(path: str) -> DocumentAlignmentResult:
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    sheets = [
+        SheetAlignment(
+            label=s["label"],
+            alignment=_alignment_from_dict(s["alignment"]),
+            cursor_inicial=s["cursor_inicial"],
+            cursor_final=s["cursor_final"],
+            source_lines_consumed=s["source_lines_consumed"],
+            n_scan_lines=s.get("n_scan_lines", 0),
+        )
+        for s in data.get("sheets", [])
+    ]
+    return DocumentAlignmentResult(
+        sheets=sheets,
+        total_consumed=data.get("total_consumed", 0),
+        total_not_covered=data.get("total_not_covered", 0),
+        total_source_lines=data.get("total_source_lines", 0),
+        version=data.get("version", "1.0"),
+    )
