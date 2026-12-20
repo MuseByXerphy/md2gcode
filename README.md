@@ -263,3 +263,7 @@ abre primero un aviso (issue) y lo platicamos.
 ## Licencia
 
 MIT.
+## Pendiente en esta rama
+- Lienzo en vivo con variante predicha.
+- Relleno de coordenadas desde PDF o escaneo.
+- Conectar bloques al G-code real.
