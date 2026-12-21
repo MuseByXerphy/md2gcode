@@ -264,6 +264,9 @@ abre primero un aviso (issue) y lo platicamos.
 
 MIT.
 ## Pendiente en esta rama
-- Probar con escaneos reales y validar el perfil del humanizador.
-- Conectar el extractor de estructura al G-code.
+- Banco de palabra completa (`md2gcode/humanizer/manuscrito.py`): llenarlo con
+  las hojas par/impar de texto conocido; la puerta es débil si la transcripción
+  no es exacta (control otro_renglon 69/216), revisar el debug de confianza baja.
+- Título hoja 6 fuera por margen (conf 0.28); trazo vectorizado fino.
+- Conectar el banco y el extractor de estructura al G-code.
 - Captura táctil para orden de trazos.

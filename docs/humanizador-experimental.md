@@ -31,3 +31,24 @@ Código candidato probado en los 10 escaneos reales a 300 dpi, sin aplicar todav
 - Pendiente: recalibrar la confianza del valle guiado y repetir la tabla renglón
   por renglón contra la fuente antes de integrar el código. Solo los renglones que
   pasen la puerta entran al banco de palabra completa.
+
+## Verificación 2026-12-20 (19:21): DP guiado, puerta recalibrada e integrada
+`md2gcode/humanizer/manuscrito.py` (deps: numpy, opencv, pymupdf; no van en
+requirements). Segmentación por DP que alinea el renglón con la transcripción
+(costo por hueco, ancho esperado y posición) y puerta por margen contra la mejor
+segmentación alternativa. Verificado localmente a 300 dpi en escaneos reales:
+- Hoja de control (18 renglones, transcripción conocida): 13/18 pasan
+  (antes 1/18; primera ronda del DP, 4/18). La prosa pasa; quedan fuera un
+  renglón de prosa (ancho_palabra+hueco_sobrante) y las fórmulas.
+  Cortes aceptados revisados en la imagen debug: caen en la frontera correcta.
+- Hoja del título (16 renglones): 6/16. El título «Integral triple en
+  coordenadas rectangulares» sigue fuera por margen (conf 0.28 < 0.30);
+  «volumen» pasa.
+- Control de textos equivocados (`--control`): otro_renglon 69/216 aceptados,
+  orden_rotado 6/16, falta_palabra 6/16, sobra_palabra 8/18. La puerta es débil
+  si la transcripción no es exacta: usarla con texto conocido (hojas par/impar)
+  y revisar a ojo el debug de los aceptados con confianza baja.
+- Muestra12 generada por el compositor desde el banco (palabras completas
+  reales, sin promediar): trazo vectorizado todavía fino.
+- Pendiente: hojas par/impar con texto conocido para llenar el banco, título
+  hoja 6, grosor del trazo al vectorizar, conectar el banco al G-code.
