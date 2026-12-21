@@ -266,7 +266,9 @@ MIT.
 ## Pendiente en esta rama
 - Banco de palabra completa (`md2gcode/humanizer/manuscrito.py`): llenarlo con
   las hojas par/impar de texto conocido; la puerta es débil si la transcripción
-  no es exacta (control otro_renglon 69/216), revisar el debug de confianza baja.
-- Título hoja 6 fuera por margen (conf 0.28); trazo vectorizado fino.
+  no es exacta (control otro_renglon 79/216 tras el rescate de margen),
+  revisar el debug de confianza baja.
+- Título hoja 6 ya entra por rescate de margen (hoja 6: 10/16, control 13/18);
+  trazo vectorizado fino. Validación final de Claude pendiente antes de main.
 - Conectar el banco y el extractor de estructura al G-code.
 - Captura táctil para orden de trazos.

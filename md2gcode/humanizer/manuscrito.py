@@ -111,6 +111,8 @@ HUECO_LIBRE = .35          # hueco sin usar que puede ser ambiguo: >= esto (en H
 TOL_POS = 2.0              # "posicion de frontera": al usarlo, la suma de z^2 de las 2 palabras vecinas sube a lo mas esto
 RMS_DUDOSO = .40           # hueco_sobrante solo pesa si ademas los anchos encajan regular
 CONF_MIN = .30             # margen minimo: 1-exp(-ventaja sobre la mejor segmentacion alternativa)
+RESCATE_HUECO = .65        # rescate de margen: todos los cortes en huecos reales >= esto (en H, evidencia saturada)
+RESCATE_RMS = .95          # y anchos que encajan; el margen solo es bajo porque hay huecos de letra parecidos
 
 
 def peso(tok):
@@ -335,7 +337,12 @@ def palabras(ids, st, lab, toks, alineada=True, conf_min=CONF_MIN, max_rms=MAX_R
         fallos.append("margen")
     if not alineada:
         fallos.append("pagina_desalineada")
-    meta.update(motivo="+".join(fallos), pasa=int(not fallos))
+    if fallos == ["margen"] and cortes and all(c["tipo"] == "hueco" for c in cortes) \
+            and menor is not None and menor >= RESCATE_HUECO and meta["rms_z"] <= RESCATE_RMS and not amb:
+        # Titulo hoja 6 (conf 0.28): cortes en huecos grandes y anchos correctos; el margen
+        # es bajo porque la alternativa usa huecos entre letras casi igual de grandes.
+        fallos, meta["motivo"] = [], "margen_rescatado"
+    meta.update(motivo=meta["motivo"] or "+".join(fallos), pasa=int(not fallos))
     return g, [c["x"] for c in cortes], meta
 
 

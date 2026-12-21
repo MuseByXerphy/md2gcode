@@ -52,3 +52,34 @@ segmentación alternativa. Verificado localmente a 300 dpi en escaneos reales:
   reales, sin promediar): trazo vectorizado todavía fino.
 - Pendiente: hojas par/impar con texto conocido para llenar el banco, título
   hoja 6, grosor del trazo al vectorizar, conectar el banco al G-code.
+
+## Verificación 2026-12-20 (20:38): rescate de margen, título hoja 6 dentro
+La transcripción de las hojas 6 y 9 se reconstruyó contra la fuente (el
+scratch anterior no quedó guardado): reproduce la base conocida, hoja de
+control 13/18 y título hoja 6 conf 0.28 fuera por margen. Con esa
+transcripción la base de hoja 6 es 8/16 (reportado 6/16) y otro_renglon
+75/216 (reportado 69/216); la diferencia es de tokenización de fórmulas.
+- Diagnóstico: los cortes del título caen en la frontera correcta (debug),
+  todos en huecos >= 0.82H con anchos que encajan (rms 0.90). El margen es
+  bajo porque la segmentación alternativa usa huecos entre letras casi
+  igual de grandes; no es un corte dudoso.
+- Cambio (`manuscrito.py`): si el único fallo es el margen, todos los cortes
+  son huecos >= 0.65H, rms <= 0.95 y no hay hueco ambiguo, el renglón pasa
+  con motivo `margen_rescatado`.
+- Después, mismas hojas a 300 dpi: hoja de control 13/18 (igual), hoja 6
+  10/16 (antes 8/16; entran el título y «Integral triple iterada...»).
+  Banco de las 10 hojas: 128 palabras (85 distintas), renglones detectados
+  9, 18, 16, 13, 17, 16, 19, 6, 18, 11.
+- Costo medido: el control de textos equivocados empeora un poco,
+  otro_renglon 75/216 a 79/216 en hoja 9 (65/192 en hoja 6). La puerta
+  sigue siendo para texto conocido; sin transcripción exacta no es fiable.
+- Intentos sin mejora neta, no aplicados: tope/escala de la evidencia de
+  hueco, sigma de anchos, bajar conf-min, dispersión de tinta por palabra,
+  perfil vertical ascendente/descendente y pesos de letra ajustados
+  (residuo LOO 0.259 contra 0.260 del modelo actual). Todos cambiaban
+  correctos por equivocados en proporción parecida o peor.
+- Muestra13 generada por el compositor desde el banco: «Integral triple en
+  coordenadas rectangulares volumen», cobertura 6/6, con «rectangulares»
+  del título rescatado. Trazo vectorizado todavía fino.
+- Pendiente: hojas par/impar con texto conocido, grosor del trazo,
+  conectar el banco al G-code, validación final de Claude antes de main.
