@@ -64,14 +64,14 @@ function profileDefault() {
   return {
     pagina: {ancho: 800, alto: 1100},
     margenes: {izq: 60, der: 60, sup: 60, inf: 60},
-    parrafo: {long_renglon: 90, sangria: 20,
-              espacio_renglones: 6, espacio_bloques: 14,
-              tamano_fuente: 12},
-    titulo: {alineacion: 'left', tamano_fuente: 20,
-             h2_tamano: 16, espacio_antes: 18, espacio_despues: 8},
+    parrafo: {long_renglon: 42, sangria: 20,
+              espacio_renglones: 6, espacio_bloques: 20,
+              tamano_fuente: 26},
+    titulo: {alineacion: 'left', tamano_fuente: 43,
+             h2_tamano: 35, espacio_antes: 30, espacio_despues: 16},
     lista: {sangria: 30},
     cita: {sangria: 40, fuente: 'serif'},
-    codigo: {fuente: 'mono', tamano: 10},
+    codigo: {fuente: 'mono', tamano: 22},
     jitter: {x: 8, y: 6, rotacion: 1.5, ancho: 10, max_rotacion: 3},
     errores_frecuentes: ['doble_espacio', 'espacio_antes_punto']
   };
@@ -188,9 +188,9 @@ function updateSelPanel() {
 function addBlock(tipo) {
   var b = {id: 'b' + Math.random().toString(36).slice(2, 9), tipo: tipo,
            x: perfil.margenes.izq, y: perfil.margenes.sup,
-           ancho: 400, alto: 40, rotacion: 0, escala: 1,
+           ancho: 640, alto: 80, rotacion: 0, escala: 1,
            contenido: tipo === 'lista' ? ['elemento'] : 'texto',
-           estilo: {fuente: 'sans', tamano: 12, alineacion: 'left', sangria: 0}};
+           estilo: {fuente: 'sans', tamano: 26, alineacion: 'left', sangria: 0}};
   blocks.push(b); selected = b.id; render(); updateSelPanel();
 }
 function delBlock() {
@@ -255,9 +255,13 @@ function parseMd(md) {
         q.push(lines[i].slice(2).trim()); i++;
       }
       var anchoQ = anchoMax - perfil.cita.sangria;
-      out.push(mk('cita', q.join(' '), xMin + perfil.cita.sangria, y, anchoQ,
-                  perfil.parrafo.tamano_fuente * 1.2));
-      y += perfil.parrafo.tamano_fuente * 1.2 + perfil.parrafo.espacio_bloques;
+      var textoQ = q.join(' ');
+      var nlQ = Math.max(1, Math.ceil(textoQ.length /
+                                      Math.max(1, perfil.parrafo.long_renglon)));
+      var hQ = nlQ * (perfil.parrafo.tamano_fuente * 1.2 +
+                      perfil.parrafo.espacio_renglones);
+      out.push(mk('cita', textoQ, xMin + perfil.cita.sangria, y, anchoQ, hQ));
+      y += hQ + perfil.parrafo.espacio_bloques;
       continue;
     }
     if (/^\s*[-*] /.test(ln)) {

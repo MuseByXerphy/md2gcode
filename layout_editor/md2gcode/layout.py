@@ -5,9 +5,9 @@ TIPOS = ("titulo", "parrafo", "lista", "codigo", "cita", "separador")
 def block_default():
     return {
         "id": "b0", "tipo": "parrafo",
-        "x": 0.0, "y": 0.0, "ancho": 100.0, "alto": 40.0,
+        "x": 0.0, "y": 0.0, "ancho": 640.0, "alto": 80.0,
         "rotacion": 0.0, "escala": 1.0, "contenido": "",
-        "estilo": {"fuente": "sans", "tamano": 12, "alineacion": "left", "sangria": 0.0},
+        "estilo": {"fuente": "sans", "tamano": 26, "alineacion": "left", "sangria": 0.0},
     }
 
 def validate_block(b):
@@ -48,14 +48,14 @@ def profile_default():
     return {
         "pagina": {"ancho": 800.0, "alto": 1100.0},
         "margenes": {"izq": 60.0, "der": 60.0, "sup": 60.0, "inf": 60.0},
-        "parrafo": {"long_renglon": 90, "sangria": 20.0,
-                    "espacio_renglones": 6.0, "espacio_bloques": 14.0,
-                    "tamano_fuente": 12.0},
-        "titulo": {"alineacion": "left", "tamano_fuente": 20.0,
-                   "h2_tamano": 16.0, "espacio_antes": 18.0, "espacio_despues": 8.0},
+        "parrafo": {"long_renglon": 42, "sangria": 20.0,
+                    "espacio_renglones": 6.0, "espacio_bloques": 20.0,
+                    "tamano_fuente": 26.0},
+        "titulo": {"alineacion": "left", "tamano_fuente": 43.0,
+                   "h2_tamano": 35.0, "espacio_antes": 30.0, "espacio_despues": 16.0},
         "lista": {"sangria": 30.0},
         "cita": {"sangria": 40.0, "fuente": "serif"},
-        "codigo": {"fuente": "mono", "tamano": 10.0},
+        "codigo": {"fuente": "mono", "tamano": 22.0},
         "jitter": {"x": 8.0, "y": 6.0, "rotacion": 1.5, "ancho": 10.0, "max_rotacion": 3.0},
         "errores_frecuentes": ["doble_espacio", "espacio_antes_punto"],
     }
@@ -170,7 +170,7 @@ def _layout(blocks, perfil, seed=None):
             txt = contenido if isinstance(contenido, str) else " ".join(map(str, contenido))
             lr = max(1, perfil["parrafo"]["long_renglon"])
             lineas = max(1, (len(txt) + lr - 1) // lr)
-            alto = lineas * (tam * 1.2)
+            alto = lineas * (tam * 1.2 + perfil["parrafo"]["espacio_renglones"])
             alin, esp_antes = "left", 0.0
             esp_despues = perfil["parrafo"]["espacio_bloques"]
             fuente = perfil["cita"].get("fuente", "serif")

@@ -1,4 +1,5 @@
-import os, sys, unittest
+import os, re, sys, unittest
+from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from md2gcode.layout import (
@@ -25,7 +26,7 @@ class TestBlocks(unittest.TestCase):
         self.assertEqual((b["x"], b["y"]), (5, -3))
         scale_block(b, 2, 2)
         # ancho/alto base no cambian: escalar dos veces contaba doble.
-        self.assertAlmostEqual(b["ancho"], 100.0)
+        self.assertAlmostEqual(b["ancho"], 640.0)
         self.assertAlmostEqual(b["escala"], 2.0)
         with self.assertRaises(ValueError):
             scale_block(b, 1, 2)
@@ -117,6 +118,34 @@ class TestErrores(unittest.TestCase):
         p = profile_default()
         out = aplicar_errores_frecuentes("Hola  mundo.", p, corregir=True)
         self.assertEqual(out, "Hola mundo.")
+
+
+class TestTamanoDefecto(unittest.TestCase):
+    def test_parrafo_defecto_cinco_mm_en_gcode(self):
+        p = profile_default()
+        # Pagina 800x1100 -> area 175x210: s = 210/1100 mm por unidad.
+        mm = p["parrafo"]["tamano_fuente"] * 210 / 1100
+        self.assertAlmostEqual(mm, 5.0, delta=0.1)
+        self.assertEqual(p["parrafo"]["long_renglon"], 42)
+        self.assertGreater(p["titulo"]["tamano_fuente"],
+                           p["parrafo"]["tamano_fuente"])
+        self.assertGreater(p["titulo"]["h2_tamano"],
+                           p["parrafo"]["tamano_fuente"])
+        self.assertGreaterEqual(p["codigo"]["tamano"] * 210 / 1100, 4.0)
+
+    def test_editor_html_mismos_defectos(self):
+        html = (Path(__file__).resolve().parents[1] / "editor.html").read_text(
+            encoding="utf-8")
+        for patron in (r"long_renglon: 42", r"tamano_fuente: 26",
+                       r"tamano_fuente: 43", r"h2_tamano: 35",
+                       r"codigo: \{fuente: 'mono', tamano: 22\}",
+                       r"tamano: 26, alineacion"):
+            self.assertRegex(html, patron)
+
+    def test_cita_larga_reserva_sus_renglones(self):
+        texto = " ".join(["palabra"] * 30)
+        lay = layout_default(parse_markdown(f"> {texto}"))
+        self.assertGreaterEqual(lay[0]["alto"], 6 * 26 * 1.2)
 
 
 if __name__ == "__main__":

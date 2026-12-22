@@ -12,9 +12,9 @@ ajuste uniforme sin deformar de la página del perfil al área del
 plotter (175x210 mm en portrait, 210x175 en landscape), centrado en el
 eje que sobre. ``estilo.tamano`` está en unidades de página, así que el
 tamaño en mm es ``tamano * escala * s`` con ``s`` la escala uniforme;
-con la página por defecto (800x1100) un párrafo de 12 sale a unos
-2.3 mm de caja. Es fiel al layout: si se quieren letras mayores hay
-que cambiar la página/tamaños en el editor, no estirar al convertir.
+con la página por defecto (800x1100) un párrafo de 26 sale a unos
+5.0 mm de caja, usable para pluma. Es fiel al layout: cambiar la
+página/tamaños en el editor cambia el tamaño, no se estira al convertir.
 
 La conversión pura (``bloques_a_campos``) solo usa la stdlib. El motor
 (TextEngine, fields, writers) se importa dentro de ``render_bloques``
@@ -36,7 +36,7 @@ _PERFIL_DEFECTO = {
     "pagina": {"ancho": 800.0, "alto": 1100.0},
     "parrafo": {"espacio_renglones": 6.0},
 }
-_ESTILO_DEFECTO = {"fuente": "sans", "tamano": 12.0,
+_ESTILO_DEFECTO = {"fuente": "sans", "tamano": 26.0,
                    "alineacion": "left", "sangria": 0.0}
 _TOL_MM = 0.01
 
@@ -162,7 +162,7 @@ def _alto_renglon_px(b, perfil):
     tam = b["estilo"]["tamano"]
     if b["tipo"] == "titulo":
         return 1.4 * tam
-    if b["tipo"] in ("parrafo", "lista"):
+    if b["tipo"] in ("parrafo", "lista", "cita"):
         espacio = _numero((perfil.get("parrafo") or {}).get(
             "espacio_renglones", 6.0), "perfil.parrafo.espacio_renglones", b["id"])
         return 1.2 * tam + espacio

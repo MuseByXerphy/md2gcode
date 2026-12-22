@@ -286,7 +286,7 @@ parámetros, generar PDF), Lienzo en vivo y Coordenadas.
   escáner-impresora y de una prueba impresa al 100 %.
 
 ## Pendiente en esta rama
-- Conectar bloques al G-code real.
+- Paginación y colisiones de bloques (hoy una página; aviso si el texto supera su caja).
 - Validación física 1:1 del relleno de coordenadas con impresora y
   escáner reales.
 - Al girar la hoja guía, los campos ya creados no giran con ella.

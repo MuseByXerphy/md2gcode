@@ -108,6 +108,12 @@ class ConversionPuraTest(unittest.TestCase):
         campos, _ = bloques_a_campos(datos)
         self.assertAlmostEqual(campos[0]["size"], 20 * 210 / 1100, places=6)
 
+    def test_sin_estilo_defecto_cinco_mm(self):
+        bloque = _bloque()
+        del bloque["estilo"]
+        campos, _ = bloques_a_campos({"blocks": [bloque]})
+        self.assertAlmostEqual(campos[0]["size"], 5.0, delta=0.1)
+
 
 class RenderTest(unittest.TestCase):
     LAYOUT = _layout(
