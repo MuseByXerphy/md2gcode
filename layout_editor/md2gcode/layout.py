@@ -21,8 +21,13 @@ def validate_block(b):
 def move_block(b, dx=0.0, dy=0.0):
     b["x"] += dx; b["y"] += dy; return b
 
-def scale_block(b, sx=1.0, sy=1.0):
-    b["ancho"] *= sx; b["alto"] *= sy; b["escala"] *= sx; return b
+def scale_block(b, sx=1.0, sy=None):
+    # ancho/alto son la caja base sin escalar; la escala visual y de
+    # G-code es solo `escala` (multiplicar ambos contaba doble) y es
+    # uniforme: una escala distinta por eje no se ignora en silencio.
+    if sy is not None and sy != sx:
+        raise ValueError("escala uniforme: sy debe ser igual a sx")
+    b["escala"] *= sx; return b
 
 def rotate_block(b, deg):
     b["rotacion"] = (b["rotacion"] + deg) % 360; return b
@@ -263,6 +268,10 @@ def layout_seeded(blocks, perfil=None, seed=0):
     if perfil is None: perfil = profile_default()
     return _layout(blocks, perfil, seed=seed)
 
-# Stub explicito: conversion real a G-code fuera de alcance
+# La conversión real vive en el paquete principal (md2gcode/bloques.py)
+# para no sombrearlo con este duplicado: exporta el JSON y corre
+#   python -m md2gcode --blocks layout.json --output-dir gcode
 def to_gcode(layout):
-    raise NotImplementedError("to_gcode: fuera de alcance; stub")
+    raise NotImplementedError(
+        "usa el CLI del paquete principal: "
+        "python -m md2gcode --blocks layout.json")

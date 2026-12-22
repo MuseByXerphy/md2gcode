@@ -25,6 +25,8 @@ de Markdown — ver sección "Funciones nuevas" más abajo para detalles):
     --fields ARCHIVO        Archivo de campos por coordenadas (.json o .txt)
     --fields-data CSV       Datos para generar una copia por fila (mail-merge)
     --print-fields-example  Imprime un archivo de campos de ejemplo y sale
+    --blocks ARCHIVO        JSON {blocks, perfil} del editor de estructura
+                            (layout_editor/editor.html) -> .gcode de una página
 
 Variación humana del trazo (opcional, desactivada por defecto):
     --human-jitter          Activa una variación sutil tipo "escritura a mano"
@@ -144,8 +146,10 @@ def main():
                     choices=["gcode", "pdf"],
                     help="Formato de salida: gcode (uno o varios .gcode) o "
                          "pdf (un único PDF vectorial multi-página) (default: gcode)")
-    ap.add_argument("--merge-gap",      type=float, default=config.DEFAULT_MERGE_GAP,
-                    help=f"Fusiona trazos a menos de X mm (default: {config.DEFAULT_MERGE_GAP})")
+    ap.add_argument("--merge-gap",      type=float, default=None,
+                    help=f"Fusiona trazos a menos de X mm (default: "
+                         f"{config.DEFAULT_MERGE_GAP}; con --blocks: 0, para "
+                         "no soldar letras pequeñas entre sí)")
     ap.add_argument("--orientation",    default="portrait",
                     choices=["portrait", "landscape"],
                     help="Orientación del papel: portrait (175×210) o landscape (210×175) (default: portrait)")
@@ -163,6 +167,10 @@ def main():
                          "copia por fila usando --fields como plantilla con marcadores {columna}")
     ap.add_argument("--print-fields-example", action="store_true",
                     help="Imprime un archivo de campos de ejemplo (formato --fields) y sale")
+    ap.add_argument("--blocks", default=None,
+                    help="JSON {blocks, perfil} exportado por el editor de "
+                         "estructura (layout_editor/editor.html); genera un "
+                         ".gcode de una página con los bloques en su sitio")
 
     # ── opciones de variación "humana" del trazo (opcionales) ──────────────
     ap.add_argument("--human-jitter",   action="store_true",
@@ -212,7 +220,16 @@ def main():
         print(FIELDS_EXAMPLE)
         sys.exit(0)
 
-    if not args.input and not args.fields:
+    if args.blocks and (args.input or args.fields or args.fields_data):
+        print("[!] --blocks es excluyente con la entrada .md y con --fields")
+        sys.exit(1)
+    if args.blocks and args.output_format != "gcode":
+        print("[!] --blocks solo genera G-code (sin --output-format pdf)")
+        sys.exit(1)
+    if args.merge_gap is None:
+        args.merge_gap = 0.0 if args.blocks else config.DEFAULT_MERGE_GAP
+
+    if not args.input and not args.fields and not args.blocks:
         from .editor import main as editor_main
         sys.exit(editor_main())
 
@@ -226,8 +243,12 @@ def main():
         sys.exit(1)
 
     jitter_cfg = HumanJitterConfig(
+        # Con --blocks la posición es la que el usuario acomodó en el
+        # editor: jitter solo si lo pide explícito, no el automático.
         enabled        = (args.human_jitter or
-                          (bool(FONTS[args.font].get('custom')) and not args.no_human_jitter)),
+                          (not args.blocks
+                           and bool(FONTS[args.font].get('custom'))
+                           and not args.no_human_jitter)),
         natural        = args.jitter_natural,
         seed           = args.jitter_seed,
         jitter_amp     = args.jitter_amp,
@@ -245,6 +266,33 @@ def main():
         print("[!] --sin-plantilla-faltantes: se omite la comprobación de "
               "glifos; los glifos ausentes se omitirán en el render.",
               file=sys.stderr)
+
+    if args.blocks:
+        from pathlib import Path
+
+        from .bloques import generar_gcode_bloques
+        src = Path(args.blocks)
+        out_dir = Path(args.output_dir)
+        if not out_dir.is_absolute():
+            out_dir = src.parent / out_dir
+        try:
+            salida, avisos = generar_gcode_bloques(
+                src, out_dir / f"{src.stem}.gcode",
+                font_key=args.font, font_path=args.font_path,
+                orientation=args.orientation, merge_gap=args.merge_gap,
+                human_jitter=jitter_cfg,
+                comprobar_faltantes=comprobar_faltantes,
+            )
+        except FaltantesError as exc:
+            print(f"[!] {exc}")
+            sys.exit(1)
+        except (FileNotFoundError, ValueError, RuntimeError) as exc:
+            print(f"[!] {exc}")
+            sys.exit(1)
+        for aviso in avisos:
+            print(f"[!] {aviso}", file=sys.stderr)
+        print(f"[OK]  {src.name} -> {salida}")
+        sys.exit(0)
 
     if args.fields:
         try:

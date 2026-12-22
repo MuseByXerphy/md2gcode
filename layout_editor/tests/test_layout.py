@@ -24,8 +24,11 @@ class TestBlocks(unittest.TestCase):
         move_block(b, 5, -3)
         self.assertEqual((b["x"], b["y"]), (5, -3))
         scale_block(b, 2, 2)
-        self.assertAlmostEqual(b["ancho"], 200.0)
+        # ancho/alto base no cambian: escalar dos veces contaba doble.
+        self.assertAlmostEqual(b["ancho"], 100.0)
         self.assertAlmostEqual(b["escala"], 2.0)
+        with self.assertRaises(ValueError):
+            scale_block(b, 1, 2)
         rotate_block(b, 45)
         self.assertAlmostEqual(b["rotacion"], 45.0)
 

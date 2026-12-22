@@ -775,6 +775,38 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
         barra4, text="Importar JSON...", command=importar
     ).pack(side="left", padx=(8, 0))
 
+    def generar_gcode():
+        if not estado["campos"]:
+            messagebox.showinfo("G-code", "No hay campos para generar.")
+            return
+        ruta = filedialog.asksaveasfilename(
+            title="Guardar G-code",
+            defaultextension=".gcode",
+            filetypes=[("G-code", "*.gcode"), ("Todos", "*.*")],
+        )
+        if not ruta:
+            return
+        try:
+            # Import perezoso: el motor solo se carga al generar. Los
+            # campos ya están en mm; campos_a_gcode valida el bbox real
+            # contra el área 175x210 (fuera = error, no recorte) y no
+            # fusiona trazos (merge_gap=0).
+            from .bloques import campos_a_gcode
+            gcode = campos_a_gcode(
+                [dict(c) for c in estado["campos"]],
+                comprobar_faltantes=False,
+            )
+            with open(ruta, "w", encoding="utf-8") as archivo:
+                archivo.write(gcode)
+        except Exception as exc:
+            messagebox.showerror("Error", f"No se pudo generar: {exc}")
+            return
+        messagebox.showinfo("G-code", f"G-code generado: {ruta}")
+
+    ttk.Button(
+        barra4, text="Generar G-code...", command=generar_gcode
+    ).pack(side="left", padx=(8, 0))
+
     def on_click(event):
         escala = estado["escala"]
         if escala <= 0:

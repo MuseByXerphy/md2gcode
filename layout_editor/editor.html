@@ -43,6 +43,8 @@
   <button onclick="regen()">Regenerar (perfil + jitter JS)</button>
   <hr>
   <h3>JSON (contrato común con Python: {blocks, perfil})</h3>
+  <p>G-code: descarga el JSON y corre
+     <code>python -m md2gcode --blocks layout.json --output-dir gcode</code></p>
   <button onclick="exportJSON()">Exportar a textarea</button>
   <button onclick="downloadJSON()">Descargar JSON</button>
   <input type="file" id="file" onchange="importFile()">
@@ -117,6 +119,7 @@ function render() {
     el.style.left = b.x + 'px'; el.style.top = b.y + 'px';
     el.style.width = b.ancho + 'px'; el.style.height = b.alto + 'px';
     el.style.transform = 'rotate(' + b.rotacion + 'deg) scale(' + b.escala + ')';
+    if (b.estilo && b.estilo.tamano) el.style.fontSize = b.estilo.tamano + 'px';
     el.dataset.id = b.id;
     el.textContent = display(b);
     canvas.appendChild(el);

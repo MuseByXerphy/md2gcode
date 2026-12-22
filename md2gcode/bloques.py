@@ -1,0 +1,485 @@
+"""Bloques del editor de estructura -> G-code real.
+
+Contrato de entrada: el JSON que exporta ``layout_editor/editor.html``,
+``{"blocks": [...], "perfil": {...}}``. Cada bloque trae ``tipo``,
+``x``/``y``/``ancho``/``alto`` en unidades de la página del editor
+(origen superior izquierdo, Y hacia abajo), ``rotacion`` en grados en
+sentido horario visual (CSS, origen de transformación en la esquina
+superior izquierda), ``escala`` y ``contenido``/``estilo``.
+
+Mapeo a la máquina (mm, origen inferior izquierdo, Y hacia arriba):
+ajuste uniforme sin deformar de la página del perfil al área del
+plotter (175x210 mm en portrait, 210x175 en landscape), centrado en el
+eje que sobre. ``estilo.tamano`` está en unidades de página, así que el
+tamaño en mm es ``tamano * escala * s`` con ``s`` la escala uniforme;
+con la página por defecto (800x1100) un párrafo de 12 sale a unos
+2.3 mm de caja. Es fiel al layout: si se quieren letras mayores hay
+que cambiar la página/tamaños en el editor, no estirar al convertir.
+
+La conversión pura (``bloques_a_campos``) solo usa la stdlib. El motor
+(TextEngine, fields, writers) se importa dentro de ``render_bloques``
+para no ralentizar el arranque del editor: solo se carga al generar.
+El texto es plano (sin LaTeX): ``$...$`` se traza literal y la
+comprobación de glifos faltantes también va como texto plano.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+TIPOS = ("titulo", "parrafo", "lista", "codigo", "cita", "separador")
+ALINEACIONES = ("left", "center", "right")
+
+_PERFIL_DEFECTO = {
+    "pagina": {"ancho": 800.0, "alto": 1100.0},
+    "parrafo": {"espacio_renglones": 6.0},
+}
+_ESTILO_DEFECTO = {"fuente": "sans", "tamano": 12.0,
+                   "alineacion": "left", "sangria": 0.0}
+_TOL_MM = 0.01
+
+
+def _numero(valor, nombre, bloque_id):
+    if isinstance(valor, bool):
+        raise ValueError(f"bloque {bloque_id}: {nombre} no puede ser booleano")
+    try:
+        f = float(valor)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"bloque {bloque_id}: {nombre} debe ser numérico; recibido {valor!r}"
+        ) from exc
+    if not math.isfinite(f):
+        raise ValueError(f"bloque {bloque_id}: {nombre} debe ser finito")
+    return f
+
+
+def _fusionar(base, extra):
+    salida = dict(base)
+    if isinstance(extra, dict):
+        for k, v in extra.items():
+            if isinstance(v, dict) and isinstance(salida.get(k), dict):
+                salida[k] = _fusionar(salida[k], v)
+            else:
+                salida[k] = v
+    return salida
+
+
+def cargar_layout(texto):
+    """Parsea y normaliza el JSON ``{blocks, perfil}`` del editor.
+
+    Acepta también una lista de bloques a secas (perfil por defecto).
+    Fusiona los defaults de perfil y de estilo por bloque sin perder
+    claves. Lanza ValueError con el id del bloque si algo no valida.
+    """
+    try:
+        datos = json.loads(texto) if isinstance(texto, (str, bytes)) else texto
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"JSON de bloques inválido: {exc}") from exc
+    if isinstance(datos, list):
+        datos = {"blocks": datos}
+    if not isinstance(datos, dict) or not isinstance(datos.get("blocks"), list):
+        raise ValueError("el layout debe ser {blocks: [...], perfil: {...}}")
+    if not datos["blocks"]:
+        raise ValueError("el layout no contiene bloques")
+
+    if datos.get("perfil") is not None and not isinstance(datos["perfil"], dict):
+        raise ValueError("perfil debe ser un objeto")
+    perfil = _fusionar(_PERFIL_DEFECTO, datos.get("perfil"))
+    if not isinstance(perfil.get("pagina"), dict):
+        raise ValueError("perfil.pagina debe ser un objeto")
+    if not isinstance(perfil.get("parrafo"), dict):
+        raise ValueError("perfil.parrafo debe ser un objeto")
+    espacio = _numero(perfil["parrafo"].get("espacio_renglones", 6.0),
+                      "perfil.parrafo.espacio_renglones", "-")
+    if espacio < 0:
+        raise ValueError("perfil.parrafo.espacio_renglones no puede ser negativo")
+    perfil["parrafo"]["espacio_renglones"] = espacio
+    pagina = perfil["pagina"]
+    for clave in ("ancho", "alto"):
+        valor = _numero(pagina.get(clave), f"perfil.pagina.{clave}", "-")
+        if valor <= 0:
+            raise ValueError(f"perfil.pagina.{clave} debe ser positivo")
+        pagina[clave] = valor
+    perfil["pagina"] = pagina
+
+    bloques = []
+    ids = set()
+    for i, crudo in enumerate(datos["blocks"]):
+        if not isinstance(crudo, dict):
+            raise ValueError(f"bloque nº {i + 1}: debe ser un objeto")
+        bid = str(crudo.get("id") or f"b{i}")
+        if bid in ids:
+            raise ValueError(f"bloque {bid}: id duplicado")
+        ids.add(bid)
+        tipo = crudo.get("tipo")
+        if tipo not in TIPOS:
+            raise ValueError(f"bloque {bid}: tipo inválido {tipo!r} "
+                             f"(válidos: {', '.join(TIPOS)})")
+        b = {"id": bid, "tipo": tipo}
+        for clave in ("x", "y", "ancho", "alto"):
+            b[clave] = _numero(crudo.get(clave), clave, bid)
+        if b["ancho"] <= 0 or b["alto"] <= 0:
+            raise ValueError(f"bloque {bid}: ancho y alto deben ser positivos")
+        b["rotacion"] = _numero(crudo.get("rotacion", 0.0), "rotacion", bid) % 360.0
+        b["escala"] = _numero(crudo.get("escala", 1.0), "escala", bid)
+        if b["escala"] <= 0:
+            raise ValueError(f"bloque {bid}: escala debe ser positiva")
+        contenido = crudo.get("contenido", "")
+        if isinstance(contenido, list):
+            if not all(isinstance(x, str) for x in contenido):
+                raise ValueError(f"bloque {bid}: contenido lista debe ser de textos")
+        elif not isinstance(contenido, str):
+            raise ValueError(f"bloque {bid}: contenido debe ser texto o lista")
+        b["contenido"] = contenido
+        if crudo.get("estilo") is not None and not isinstance(crudo["estilo"], dict):
+            raise ValueError(f"bloque {bid}: estilo debe ser un objeto")
+        estilo = _fusionar(_ESTILO_DEFECTO, crudo.get("estilo"))
+        estilo["tamano"] = _numero(estilo.get("tamano"), "estilo.tamano", bid)
+        if estilo["tamano"] <= 0:
+            raise ValueError(f"bloque {bid}: estilo.tamano debe ser positivo")
+        if estilo.get("alineacion") not in ALINEACIONES:
+            raise ValueError(f"bloque {bid}: alineacion inválida "
+                             f"{estilo.get('alineacion')!r}")
+        b["estilo"] = estilo
+        bloques.append(b)
+    return {"blocks": bloques, "perfil": perfil}
+
+
+def _texto_bloque(b):
+    contenido = b["contenido"]
+    if b["tipo"] == "lista":
+        items = contenido if isinstance(contenido, list) else [contenido]
+        return "\n".join(f"- {item}" for item in items)
+    if isinstance(contenido, list):
+        return "\n".join(contenido)
+    return contenido
+
+
+def _alto_renglon_px(b, perfil):
+    """Distancia base a base en unidades de página, como estima _layout."""
+    tam = b["estilo"]["tamano"]
+    if b["tipo"] == "titulo":
+        return 1.4 * tam
+    if b["tipo"] in ("parrafo", "lista"):
+        espacio = _numero((perfil.get("parrafo") or {}).get(
+            "espacio_renglones", 6.0), "perfil.parrafo.espacio_renglones", b["id"])
+        return 1.2 * tam + espacio
+    return 1.2 * tam
+
+
+def bloques_a_campos(layout, area_w=175.0, area_h=210.0):
+    """Conversión pura bloques -> (campos fields.py, segmentos separador).
+
+    Los separadores vuelven como pares de puntos en mm ``[(x1,y1),(x2,y2)]``
+    porque no son texto. Lanza ValueError si algún bloque (con su
+    rotación y escala) sale del área: nada de recorte silencioso.
+    """
+    datos = cargar_layout(layout)
+    perfil = datos["perfil"]
+    pag_w = perfil["pagina"]["ancho"]
+    pag_h = perfil["pagina"]["alto"]
+    area_w = _numero(area_w, "area_w", "-")
+    area_h = _numero(area_h, "area_h", "-")
+    if area_w <= 0 or area_h <= 0:
+        raise ValueError("el área debe ser positiva")
+    s = min(area_w / pag_w, area_h / pag_h)
+    ox = (area_w - pag_w * s) / 2.0
+    oy = (area_h - pag_h * s) / 2.0
+
+    campos = []
+    separadores = []
+    for b in datos["blocks"]:
+        esc = b["escala"]
+        rad = math.radians(b["rotacion"])
+        cos_r, sin_r = math.cos(rad), math.sin(rad)
+
+        def a_mm(lx, ly, b=b, esc=esc, cos_r=cos_r, sin_r=sin_r):
+            # Local (sin escalar) -> escala -> rotación horaria visual en
+            # coords de pantalla (Y abajo) sobre la esquina del bloque.
+            dx = (lx * cos_r - ly * sin_r) * esc
+            dy = (lx * sin_r + ly * cos_r) * esc
+            return (ox + (b["x"] + dx) * s,
+                    oy + (pag_h - (b["y"] + dy)) * s)
+
+        for lx, ly in ((0, 0), (b["ancho"], 0), (0, b["alto"]),
+                       (b["ancho"], b["alto"])):
+            px, py = a_mm(lx, ly)
+            if not (-_TOL_MM <= px <= area_w + _TOL_MM
+                    and -_TOL_MM <= py <= area_h + _TOL_MM):
+                raise ValueError(
+                    f"bloque {b['id']}: sale del área {area_w:g}x{area_h:g} mm "
+                    f"(esquina en {px:.2f}, {py:.2f}); sin paginación en v1")
+
+        if b["tipo"] == "separador":
+            separadores.append([a_mm(0, b["alto"] / 2.0),
+                                a_mm(b["ancho"], b["alto"] / 2.0)])
+            continue
+
+        texto = _texto_bloque(b)
+        if not texto.strip():
+            continue
+        tam = b["estilo"]["tamano"]
+        size = tam * esc * s
+        if not (0.5 <= size <= 50.0):
+            raise ValueError(f"bloque {b['id']}: tamaño resultante {size:.2f} mm "
+                             "fuera de 0.5-50 mm")
+        align = b["estilo"]["alineacion"]
+        ancla_x = {"left": 0.0, "center": b["ancho"] / 2.0,
+                   "right": b["ancho"]}[align]
+        # En fields.py la y del campo es la base de la primera línea y el
+        # glifo sube `size` desde ahí; el ancla local va a `tamano` del
+        # borde superior del bloque.
+        fx, fy = a_mm(ancla_x, tam)
+        campo = {
+            "x": fx, "y": fy, "text": texto, "size": size,
+            "align": align,
+            # CSS horario visual = antihorario negativo en mm (Y arriba).
+            "angle": -b["rotacion"],
+            "line_height": _alto_renglon_px(b, perfil) * esc * s,
+            "_bloque_id": b["id"],
+            "_alto_mm": b["alto"] * esc * s,
+            "_ancho_mm": b["ancho"] * esc * s,
+            "_tipo": b["tipo"],
+            "_origen_mm": a_mm(0, 0),
+            "_rotacion": b["rotacion"],
+        }
+        if b["tipo"] != "codigo":
+            campo["max_width"] = b["ancho"] * esc * s
+        campos.append(campo)
+    return campos, separadores
+
+
+def _lineas_campo(eng, texto, max_width, size):
+    lineas = []
+    for parrafo in texto.split("\n"):
+        if max_width and parrafo.strip():
+            envueltas = eng.wrap(parrafo.split(), max_width, size)
+            lineas.extend(" ".join(w) for w in envueltas)
+        else:
+            lineas.append(parrafo)
+    return lineas
+
+
+def _segmentos_sin_recorte(eng, lineas, size, line_height, align, ancho_mm):
+    """Trazos en marco local (x derecha, y arriba, origen en el borde
+    superior izquierdo de la caja) sin clamp ni compresión del motor:
+    se ensancha temporalmente el área global y se restaura al salir.
+    Girar después, ya en mm de página, evita que una línea larga
+    rotada se comprima contra el borde antes de girar."""
+    from . import config
+    from .model import Segment
+
+    guardado = (config.AREA_W, config.AREA_H, config.CX1, config.CY1, config.CW)
+    config.AREA_W = config.AREA_H = 1.0e6
+    config.CX1 = config.CY1 = config.CW = 1.0e6
+    try:
+        segs = []
+        for i, linea in enumerate(lineas):
+            if not linea.strip():
+                continue
+            segs.extend(eng.segments(
+                linea, size, 0.0, -i * line_height,
+                align=align, cell_w=ancho_mm,
+                alto_pagina_mm=1.0e6, min_y_mm=-1.0e6))
+        return [Segment(list(s.pts)) for s in segs]
+    finally:
+        (config.AREA_W, config.AREA_H, config.CX1,
+         config.CY1, config.CW) = guardado
+
+
+def _motor(font_key, font_path, human_jitter):
+    from .fonts import FONTS, TextEngine
+    from .jitter import HumanJitterConfig
+
+    jitter = human_jitter if human_jitter is not None else HumanJitterConfig(
+        enabled=False)
+    eng = TextEngine(font_key, jitter=jitter, font_path=font_path)
+    pide_custom = bool(font_path) or bool(FONTS.get(font_key, {}).get("custom"))
+    if pide_custom and getattr(eng, "_custom", None) is None:
+        raise ValueError(
+            f"no se pudo cargar la fuente personalizada pedida "
+            f"(font={font_key!r}, font_path={font_path!r}); no se traza "
+            "con la fuente de respaldo")
+    return eng
+
+
+def _comprobar_faltantes(eng, textos, ruta_plantilla):
+    if getattr(eng, "_custom", None) is None:
+        return
+    from . import faltantes as _fal
+    from .api import FaltantesError
+    ruta = ruta_plantilla or "plantilla_faltantes.json"
+    faltan = _fal.comprobar_documento(
+        [(t, False) for t in textos], eng._custom, ruta,
+        fuente_ref=eng._custom)
+    if faltan:
+        raise FaltantesError(faltan, ruta)
+
+
+def _escribir_gcode(segs, font_key, merge_gap, separadores=()):
+    from . import config
+    from .model import Segment
+    from .optimize import process_segments
+    from .writers import GCodeWriter
+
+    segs = process_segments(segs, merge_gap)
+    # Separadores después del merge: que no se suelden a trazos cercanos.
+    segs.extend(Segment(list(puntos)) for puntos in separadores)
+    for seg in segs:
+        for px, py in seg.pts:
+            if not (-_TOL_MM <= px <= config.AREA_W + _TOL_MM
+                    and -_TOL_MM <= py <= config.AREA_H + _TOL_MM):
+                raise ValueError(
+                    f"trazo fuera del área {config.AREA_W:g}x{config.AREA_H:g} mm "
+                    f"en ({px:.2f}, {py:.2f}); no se emite G-code fuera de máquina")
+    writer = GCodeWriter(page=1, font_name=font_key)
+    writer.header()
+    writer.emit(segs)
+    writer.footer()
+    return writer.get()
+
+
+def render_bloques(layout, font_key="sans", font_path=None,
+                   orientation="portrait", merge_gap=0.0,
+                   human_jitter=None, ruta_plantilla=None,
+                   comprobar_faltantes=True):
+    """Layout del editor -> (gcode, avisos). Una sola página.
+
+    Reutiliza el motor real (TextEngine + process_segments +
+    GCodeWriter), dibujando cada bloque en su marco local sin recorte
+    y transformando los trazos a mm de página, con la comprobación de
+    glifos faltantes como texto plano (aborta con FaltantesError y
+    plantilla, sin G-code a medias). Sin jitter salvo que se pase
+    explícito: el editor promete la posición que el usuario acomodó.
+    """
+    from . import config
+    from .model import Segment
+
+    config._configure_page(orientation)
+    campos, separadores = bloques_a_campos(layout, config.AREA_W, config.AREA_H)
+    eng = _motor(font_key, font_path, human_jitter)
+    if comprobar_faltantes:
+        _comprobar_faltantes(eng, [c["text"] for c in campos], ruta_plantilla)
+
+    avisos = []
+    segs = []
+    for campo in campos:
+        bid = campo["_bloque_id"]
+        alto_mm = campo["_alto_mm"]
+        ancho_mm = campo["_ancho_mm"]
+        tipo = campo["_tipo"]
+        if tipo == "codigo":
+            lineas = campo["text"].split("\n")
+            for linea in lineas:
+                if linea.strip() and eng.text_width(linea, campo["size"]) > ancho_mm + _TOL_MM:
+                    raise ValueError(
+                        f"bloque {bid}: línea de código más ancha que la caja "
+                        f"({eng.text_width(linea, campo['size']):.2f} > "
+                        f"{ancho_mm:.2f} mm); no se recorta en silencio")
+        else:
+            lineas = _lineas_campo(eng, campo["text"], campo["max_width"],
+                                   campo["size"])
+            necesario = len(lineas) * campo["line_height"]
+            if necesario > alto_mm + _TOL_MM:
+                avisos.append(
+                    f"bloque {bid}: el texto envuelto ocupa {necesario:.1f} mm "
+                    f"y la caja mide {alto_mm:.1f} mm; puede solapar el "
+                    "bloque siguiente (colisiones pendientes)")
+        locales = _segmentos_sin_recorte(
+            eng, lineas, campo["size"], campo["line_height"],
+            campo["align"], ancho_mm)
+        # Local (y arriba, origen esquina superior izquierda) -> página:
+        # rotación horaria visual sobre esa esquina.
+        rad = math.radians(campo["_rotacion"])
+        cos_r, sin_r = math.cos(rad), math.sin(rad)
+        ox, oy = campo["_origen_mm"]
+        for seg in locales:
+            puntos = []
+            for lx, ly in seg.pts:
+                ly_abajo = -ly
+                dx = lx * cos_r - ly_abajo * sin_r
+                dy = lx * sin_r + ly_abajo * cos_r
+                puntos.append((ox + dx, oy - dy))
+            segs.append(Segment(puntos))
+
+    return _escribir_gcode(segs, font_key, merge_gap, separadores), avisos
+
+
+def campos_a_gcode(campos, font_key="sans", font_path=None,
+                   orientation="portrait", merge_gap=0.0,
+                   human_jitter=None, ruta_plantilla=None,
+                   comprobar_faltantes=True):
+    """Campos mm del editor de coordenadas -> G-code de una página.
+
+    Misma semántica que fields.py (x/y ancla según align, y base de la
+    primera línea, angle antihorario), pero dibujando en marco local
+    sin recorte y validando el bbox final: texto que sale del área es
+    error, no compresión silenciosa. merge_gap 0 por defecto para no
+    soldar trazos en un relleno por coordenadas exactas.
+    """
+    from . import config
+    from .coordenadas import validar_campo
+    from .model import Segment
+
+    config._configure_page(orientation)
+    validados = [validar_campo(c) for c in campos]
+    if not validados:
+        raise ValueError("no hay campos para generar")
+    eng = _motor(font_key, font_path, human_jitter)
+    if comprobar_faltantes:
+        _comprobar_faltantes(eng, [c["text"] for c in validados],
+                             ruta_plantilla)
+
+    segs = []
+    for i, campo in enumerate(validados, 1):
+        size = campo["size"]
+        line_height = campo.get("line_height", size * (1.0 + config.LINE_GAP_RATIO))
+        lineas = _lineas_campo(eng, campo["text"], campo.get("max_width"), size)
+        rad = math.radians(campo.get("angle", 0.0))
+        cos_r, sin_r = math.cos(rad), math.sin(rad)
+        for n, linea in enumerate(lineas):
+            if not linea.strip():
+                continue
+            ancho_linea = eng.text_width(linea, size)
+            align = campo.get("align", "left")
+            dx = {"left": 0.0, "center": -ancho_linea / 2.0,
+                  "right": -ancho_linea}[align]
+            locales = _segmentos_sin_recorte(
+                eng, [linea], size, line_height, "left", 0.0)
+            for seg in locales:
+                puntos = []
+                for lx, ly in seg.pts:
+                    lx2 = lx + dx
+                    # Local: borde superior en ly=0; en el campo el
+                    # borde superior va `size` sobre la base (ancla).
+                    ly2 = ly + size - n * line_height
+                    puntos.append((campo["x"] + lx2 * cos_r - ly2 * sin_r,
+                                   campo["y"] + lx2 * sin_r + ly2 * cos_r))
+                for px, py in puntos:
+                    if not (-_TOL_MM <= px <= config.AREA_W + _TOL_MM
+                            and -_TOL_MM <= py <= config.AREA_H + _TOL_MM):
+                        raise ValueError(
+                            f"campo nº {i} ({campo['text']!r}): el texto sale "
+                            f"del área {config.AREA_W:g}x{config.AREA_H:g} mm; "
+                            "no se recorta en silencio")
+                segs.append(Segment(puntos))
+    return _escribir_gcode(segs, font_key, merge_gap)
+
+
+def generar_gcode_bloques(ruta_json, ruta_salida, **kwargs):
+    """Lee el JSON del editor y escribe el .gcode solo si el render acabó.
+
+    Devuelve (ruta_salida, avisos). Si faltan glifos o un bloque sale
+    del área, no queda archivo a medias.
+    """
+    texto = Path(ruta_json).read_text(encoding="utf-8")
+    if "ruta_plantilla" not in kwargs:
+        kwargs["ruta_plantilla"] = str(
+            Path(ruta_salida).parent / "plantilla_faltantes.json")
+    gcode, avisos = render_bloques(texto, **kwargs)
+    salida = Path(ruta_salida)
+    salida.parent.mkdir(parents=True, exist_ok=True)
+    salida.write_text(gcode, encoding="utf-8")
+    return salida, avisos
