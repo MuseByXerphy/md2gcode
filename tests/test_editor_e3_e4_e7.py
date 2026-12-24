@@ -313,6 +313,10 @@ class E7BloqueoPuroTest(unittest.TestCase):
         self.assertIsNone(bloqueo_gcode_coordenadas(None, True, True))
         self.assertIn("origen",
                       bloqueo_gcode_coordenadas(None, True, False))
+        # Hoja inválida bloquea aunque todo esté confirmado.
+        self.assertIn("inválida",
+                      bloqueo_gcode_coordenadas(None, True, True,
+                                                hoja_valida=False))
 
 
 @unittest.skipUnless(os.environ.get("DISPLAY"),
@@ -490,6 +494,46 @@ class E7PestanaCoordenadasTkTest(unittest.TestCase):
             self.root.update()
             self.assertTrue(salida.exists(), self.errores)
             self.assertIn("G1", salida.read_text(encoding="utf-8"))
+
+    def test_hoja_invalida_desmarca_y_bloquea(self):
+        entradas = self._entradas()
+        ancho = entradas[0]
+        self._check("Confirmo origen").invoke()
+        self.assertEqual(self._var_check("Confirmo origen"), 1)
+        self.assertEqual(self._var_check("Confirmo tamaño guía (mm)"), 1)
+
+        # Hoja inválida: desmarca origen y tamaño, no se puede
+        # reconfirmar mientras siga inválida y no exporta/genera.
+        self._poner(ancho, "-5")
+        self.assertEqual(self._var_check("Confirmo origen"), 0)
+        self.assertEqual(self._var_check("Confirmo tamaño guía (mm)"), 0)
+        self._check("Confirmo tamaño guía (mm)").invoke()
+        self._check("Confirmo origen").invoke()
+        self.assertEqual(self._var_check("Confirmo tamaño guía (mm)"), 0,
+                         "no confirmar tamaño con hoja inválida")
+        self.assertEqual(self._var_check("Confirmo origen"), 0,
+                         "no confirmar origen con hoja inválida")
+
+        canvas = self._widgets("Canvas")[0]
+        canvas.event_generate(
+            "<Button-1>", x=124, y=canvas.winfo_height() // 2)
+        self.root.update()
+        self._boton("Exportar JSON...").invoke()
+        self.assertTrue(self.errores)
+        self.assertIn("inválida", self.errores[-1][1])
+        self.assertEqual(self.guardados, [])
+        self._boton("Generar G-code...").invoke()
+        self.assertIn("inválida", self.errores[-1][1])
+        self.assertEqual(self.guardados, [])
+
+        # Corregir no confirma solo: hay que reconfirmar las dos.
+        self._poner(ancho, "210")
+        self.assertEqual(self._var_check("Confirmo origen"), 0)
+        self.assertEqual(self._var_check("Confirmo tamaño guía (mm)"), 0)
+        self._check("Confirmo tamaño guía (mm)").invoke()
+        self._check("Confirmo origen").invoke()
+        self.assertEqual(self._var_check("Confirmo tamaño guía (mm)"), 1)
+        self.assertEqual(self._var_check("Confirmo origen"), 1)
 
 
 if __name__ == "__main__":

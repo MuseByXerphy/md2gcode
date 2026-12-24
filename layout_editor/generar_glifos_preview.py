@@ -27,7 +27,9 @@ generado (exit 1 si no).
 from __future__ import annotations
 
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 HTML = Path(__file__).resolve().parent / "editor.html"
@@ -138,11 +140,13 @@ def generar_glifos() -> dict:
             continue
         base_trazos = [list(t) for t in trazos]
         if nombre == "agudo_sin_punto":
-            # La í pierde el punto de la i: queda el tallo.
+            # La í pierde el punto de la i: queda el tallo, y el agudo
+            # se apoya sobre el tallo (cima 0.75), no sobre el punto
+            # quitado (cima ~1.04, que dejaba el acento flotando alto).
             base_trazos = [t for t in base_trazos
                            if min(t[i] for i in range(1, len(t), 2)) < 0.75]
         glifos[ch] = [avance, base_trazos
-                      + _diacritico(nombre, (avance, trazos), glifos)]
+                      + _diacritico(nombre, (avance, base_trazos), glifos)]
     return glifos
 
 
@@ -174,7 +178,22 @@ def main(argv=None) -> int:
             return 1
         print("glifos embebidos al día")
         return 0
-    HTML.write_text(nuevo, encoding="utf-8")
+    # Atómico: temporal en el mismo directorio + os.replace, para no
+    # dejar editor.html a medias si algo falla escribiendo.
+    fd, temporal = tempfile.mkstemp(dir=str(HTML.parent),
+                                    prefix=".editor.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as archivo:
+            archivo.write(nuevo)
+            archivo.flush()
+            os.fsync(archivo.fileno())
+        os.replace(temporal, HTML)
+    except BaseException:
+        try:
+            os.unlink(temporal)
+        except FileNotFoundError:
+            pass
+        raise
     print(f"glifos embebidos en {HTML}")
     return 0
 

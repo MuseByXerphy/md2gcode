@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from . import config
+from .escritura_atomica import escribir_texto_atomico
 
 
 # ── Caracteres que el motor puede resolver SIN glifo propio ──────────────────
@@ -301,10 +302,8 @@ def generar_plantilla(faltantes: Iterable[str],
     for ch in lista:
         w = _width_estimado(ch, ref, cap_h_ref)
         plantilla["glyphs"][ch] = _glifo_vacio(w)
-    p = Path(ruta)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(plantilla, ensure_ascii=False, indent=2),
-                 encoding="utf-8")
+    p = escribir_texto_atomico(
+        ruta, json.dumps(plantilla, ensure_ascii=False, indent=2))
     return str(p)
 
 

@@ -306,8 +306,18 @@ parámetros, generar PDF), Lienzo en vivo y Coordenadas.
   propone el origen que centra esa hoja (con su escala) en el área útil
   —no una carta fija— y cambiar origen, escala, tamaño de hoja, escaneo
   o importar un layout desmarca la confirmación: sin confirmar el
-  origen no se exporta. La imagen de fondo no se guarda en
-  el JSON. Detalle en `docs/editor-estructura.md`.
+  origen no se exporta. Mientras el escaneo carga (imagen y DPI son
+  asíncronos) tampoco se exporta ni se confirma, y el resultado de una
+  carga vieja no se aplica si ya se cargó otro escaneo, se quitó, se
+  importó un layout o se tocó la calibración. Una hoja inválida (mm,
+  DPI, escala u origen escritos mal, DPI <150 sin mm, sx/sy deformados)
+  desmarca la confirmación, no deja confirmar hasta corregirla y bloquea
+  la exportación; hay que reconfirmar origen y tamaño. La vista previa
+  compone el español también si el texto viene descompuesto (NFD). Las
+  salidas del editor (G-code y PDF de bloques, JSON de coordenadas, PDF
+  del editor y plantilla de faltantes) se escriben atómicamente: si algo
+  falla, el archivo anterior queda intacto. La imagen de fondo no se
+  guarda en el JSON. Detalle en `docs/editor-estructura.md`.
 
 ## Pendiente en esta rama
 - Paginación y colisiones de bloques (hoy una página; aviso si el texto supera su caja).

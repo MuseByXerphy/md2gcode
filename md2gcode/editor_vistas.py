@@ -40,6 +40,7 @@ from .coordenadas import (
     campos_hoja_a_plotter,
     inspeccionar_archivo,
 )
+from .escritura_atomica import escribir_texto_atomico
 from .lienzo import LienzoEnVivo
 
 
@@ -175,8 +176,17 @@ def guia_requiere_confirmar_mm(info) -> bool:
 
 
 def bloqueo_gcode_coordenadas(info, guia_tamano_confirmado,
-                              origen_confirmado):
-    """Mensaje de bloqueo para «Generar G-code», o None si puede seguir."""
+                              origen_confirmado, hoja_valida=True):
+    """Mensaje de bloqueo para «Generar G-code», o None si puede seguir.
+
+    ``hoja_valida=False`` (ancho/alto/origen/escala escritos inválidos)
+    bloquea siempre: hay que corregir la hoja y reconfirmar origen y
+    tamaño, no vale la confirmación anterior.
+    """
+    if not hoja_valida:
+        return ("Hoja inválida: revisa ancho/alto, origen y escala "
+                "(positivos y finitos) y reconfirma origen y tamaño "
+                "antes de exportar.")
     if guia_requiere_confirmar_mm(info) and not guia_tamano_confirmado:
         return ("Tamaño de guía sin confirmar: el DPI del escaneo está "
                 "ausente o es <150. Escribe el ancho/alto físicos en mm "
@@ -548,6 +558,45 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
     def desmarcar_origen():
         origen_confirmado_var.set(False)
 
+    def _numero_campo(var):
+        try:
+            valor = float(var.get())
+        except (TypeError, ValueError):
+            return None
+        return valor if math.isfinite(valor) else None
+
+    def hoja_campos_validos():
+        ancho = _numero_campo(ancho_var)
+        alto = _numero_campo(alto_var)
+        return ancho is not None and alto is not None \
+            and ancho > 0 and alto > 0
+
+    def calibracion_campos_validos():
+        if not hoja_campos_validos():
+            return False
+        if _numero_campo(origen_x_var) is None \
+                or _numero_campo(origen_y_var) is None:
+            return False
+        escala_x = _numero_campo(escala_x_var)
+        escala_y = _numero_campo(escala_y_var)
+        return escala_x is not None and escala_y is not None \
+            and escala_x > 0 and escala_y > 0
+
+    def _vigilar_confirmacion(var, valida):
+        # No se puede confirmar con la hoja inválida: la casilla se
+        # desmarca al momento y habrá que reconfirmar ya corregida.
+        if var.get() and not valida():
+            var.set(False)
+
+    guia_confirmada_var.trace_add(
+        "write",
+        lambda *_a: _vigilar_confirmacion(guia_confirmada_var,
+                                          hoja_campos_validos))
+    origen_confirmado_var.trace_add(
+        "write",
+        lambda *_a: _vigilar_confirmacion(origen_confirmado_var,
+                                          calibracion_campos_validos))
+
     def fijar_guia_confirmada(valor):
         estado["guia_tamano_confirmado"] = bool(valor)
         guia_confirmada_var.set(bool(valor))
@@ -832,6 +881,14 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
         if not estado["campos"]:
             messagebox.showinfo("Exportar", "No hay campos para exportar.")
             return
+        if not hoja_campos_validos():
+            desmarcar_origen()
+            fijar_guia_confirmada(False)
+            messagebox.showerror(
+                "Exportar",
+                "Hoja inválida: corrige ancho/alto y reconfirma "
+                "origen y tamaño antes de exportar.")
+            return
         ruta = filedialog.asksaveasfilename(
             title="Exportar campos JSON",
             defaultextension=".json",
@@ -878,9 +935,15 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
         if not estado["campos"]:
             messagebox.showinfo("G-code", "No hay campos para generar.")
             return
+        hoja_valida = calibracion_campos_validos()
+        if not hoja_valida:
+            # Hoja inválida: ninguna confirmación anterior vale.
+            desmarcar_origen()
+            if not hoja_campos_validos():
+                fijar_guia_confirmada(False)
         bloqueo = bloqueo_gcode_coordenadas(
             estado["guia_info"], estado["guia_tamano_confirmado"],
-            origen_confirmado_var.get())
+            origen_confirmado_var.get(), hoja_valida=hoja_valida)
         if bloqueo:
             messagebox.showerror("G-code", bloqueo)
             return
@@ -907,8 +970,7 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
                 escala_y=float(escala_y_var.get()),
             )
             gcode = campos_a_gcode(campos, comprobar_faltantes=False)
-            with open(ruta, "w", encoding="utf-8") as archivo:
-                archivo.write(gcode)
+            escribir_texto_atomico(ruta, gcode)
         except Exception as exc:
             messagebox.showerror("Error", f"No se pudo generar: {exc}")
             return

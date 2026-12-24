@@ -25,6 +25,8 @@ import math
 import os
 from dataclasses import dataclass
 
+from .escritura_atomica import escribir_texto_atomico
+
 PT_A_MM = 25.4 / 72.0
 ROTACIONES = (0, 90, 180, 270)
 ALINEACIONES = ("left", "center", "right")
@@ -407,8 +409,8 @@ def exportar_campos_json(campos, ruta: str) -> list[dict]:
     if not isinstance(campos, (list, tuple)):
         raise ValueError("campos debe ser una lista de diccionarios")
     lista = [validar_campo(c) for c in campos]
-    with open(ruta, "w", encoding="utf-8") as archivo:
-        json.dump(lista, archivo, ensure_ascii=False, indent=2)
+    escribir_texto_atomico(
+        ruta, json.dumps(lista, ensure_ascii=False, indent=2))
     return lista
 
 

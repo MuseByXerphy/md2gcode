@@ -50,6 +50,8 @@ import json
 import math
 from pathlib import Path
 
+from .escritura_atomica import escribir_bytes_atomico, escribir_texto_atomico
+
 TIPOS = ("titulo", "parrafo", "lista", "codigo", "cita", "separador")
 ALINEACIONES = ("left", "center", "right")
 
@@ -718,9 +720,7 @@ def generar_gcode_bloques(ruta_json, ruta_salida, **kwargs):
         kwargs["ruta_plantilla"] = str(
             Path(ruta_salida).parent / "plantilla_faltantes.json")
     gcode, avisos = render_bloques(texto, **kwargs)
-    salida = Path(ruta_salida)
-    salida.parent.mkdir(parents=True, exist_ok=True)
-    salida.write_text(gcode, encoding="utf-8")
+    salida = escribir_texto_atomico(ruta_salida, gcode)
     return salida, avisos
 
 
@@ -731,7 +731,5 @@ def generar_pdf_bloques(ruta_json, ruta_salida, **kwargs):
         kwargs["ruta_plantilla"] = str(
             Path(ruta_salida).parent / "plantilla_faltantes.json")
     pdf, avisos = render_bloques_pdf(texto, **kwargs)
-    salida = Path(ruta_salida)
-    salida.parent.mkdir(parents=True, exist_ok=True)
-    salida.write_bytes(pdf)
+    salida = escribir_bytes_atomico(ruta_salida, pdf)
     return salida, avisos

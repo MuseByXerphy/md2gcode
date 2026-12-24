@@ -10,6 +10,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .escritura_atomica import escribir_bytes_atomico
+
 PT_PER_MM = 72.0 / 25.4
 
 
@@ -165,10 +167,7 @@ def render_pdf(text: str, params: Params, output_path: str | os.PathLike[str]) -
     pages = paginate(lines, lines_per_page)
     pdf = _build_pdf(pages, params)
 
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(pdf)
-    return out
+    return escribir_bytes_atomico(output_path, pdf)
 
 
 def main(argv: list[str] | None = None) -> int:
