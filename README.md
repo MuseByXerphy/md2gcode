@@ -288,7 +288,7 @@ parámetros, generar PDF), Lienzo en vivo y Coordenadas.
   como plantilla transparente (opacidad ajustable), dibuja los bloques
   encima y redimensiona tocando esquinas (escala todo el elemento, letra
   incluida) o bordes (solo la caja), con mouse o dedo. La calibración
-  (tamaño de hoja en mm o DPI x/y, origen y escala fina) viaja en el JSON
+  (mm vacíos por defecto; prioridad mm > DPI manual > DPI del archivo PNG/JPEG > pedir dato; sx/sy >0.5 % bloquea; origen y escala fina) viaja en el JSON
   exportado y el mapeo a mm es 1:1 contra la hoja: el G-code
   (`--blocks layout.json`) y el PDF 1:1 (`--blocks layout.json
   --output-format pdf`, imprimir al 100 %) caen en los mismos lugares

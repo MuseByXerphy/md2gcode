@@ -371,6 +371,37 @@ def crear_campo(
     return validar_campo(base)
 
 
+def campos_hoja_a_plotter(campos, origen_x=0.0, origen_y=0.0,
+                          escala_x=1.0, escala_y=1.0) -> list[dict]:
+    """Campos en mm de hoja -> mm de plotter: origen + hoja*escala.
+
+    La pestaña de coordenadas mide sobre la hoja guía; mandar esos mm
+    tal cual al plotter desplaza todo si la hoja no coincide con el
+    área útil. Escalas x/y que difieran más de 0.5 % se rechazan
+    (deformarían la letra). size/line_height siguen escala_y y
+    max_width escala_x.
+    """
+    ox = _numero(origen_x, "origen_x"); oy = _numero(origen_y, "origen_y")
+    ex = _numero(escala_x, "escala_x"); ey = _numero(escala_y, "escala_y")
+    if ex <= 0 or ey <= 0:
+        raise ValueError("escala_x/escala_y deben ser positivas")
+    if abs(ex - ey) / max(ex, ey) > 0.005:
+        raise ValueError("escala_x y escala_y difieren más de 0.5 %; "
+                         "la letra se deformaría")
+    salida = []
+    for campo in campos:
+        c = validar_campo(campo)
+        c["x"] = ox + c["x"] * ex
+        c["y"] = oy + c["y"] * ey
+        c["size"] = c["size"] * ey
+        if "max_width" in c:
+            c["max_width"] = c["max_width"] * ex
+        if "line_height" in c:
+            c["line_height"] = c["line_height"] * ey
+        salida.append(validar_campo(c))
+    return salida
+
+
 def exportar_campos_json(campos, ruta: str) -> list[dict]:
     """Exporta una lista de campos a JSON (lista de objetos)."""
     if not isinstance(campos, (list, tuple)):
@@ -481,7 +512,10 @@ def inspeccionar_imagen(ruta: str) -> dict:
         ) from exc
 
     try:
+        from PIL import ImageOps
         with Image.open(ruta) as imagen:
+            # Orientación EXIF aplicada: ancho/alto son los visibles.
+            imagen = ImageOps.exif_transpose(imagen)
             ancho, alto = imagen.size
             dpi_crudo = imagen.info.get("dpi")
     except Exception as exc:

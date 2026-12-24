@@ -32,6 +32,7 @@ from .coordenadas import (
     crear_campo,
     exportar_campos_json,
     importar_campos_json,
+    campos_hoja_a_plotter,
     inspeccionar_archivo,
 )
 from .lienzo import LienzoEnVivo
@@ -387,11 +388,11 @@ def _obtener_photo(ruta, target_w, target_h, rotation, cache):
         return cache[clave]
 
     try:
-        from PIL import Image, ImageTk
+        from PIL import Image, ImageOps, ImageTk
     except ImportError:
         return None
     try:
-        img = Image.open(ruta)
+        img = ImageOps.exif_transpose(Image.open(ruta))
         img = _rotar_imagen_cw(img, rot, Image)
         tw = max(1, int(target_w))
         th = max(1, int(target_h))
@@ -464,6 +465,17 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
         state="readonly",
     )
     cb_rot.pack(side="left", padx=(2, 0))
+
+    ttk.Label(barra2, text="Origen plotter x/y (mm):").pack(side="left", padx=(10, 0))
+    origen_x_var = tk.StringVar(value="0")
+    ttk.Entry(barra2, textvariable=origen_x_var, width=7).pack(side="left")
+    origen_y_var = tk.StringVar(value="0")
+    ttk.Entry(barra2, textvariable=origen_y_var, width=7).pack(side="left", padx=(2, 8))
+    ttk.Label(barra2, text="Escala x/y:").pack(side="left")
+    escala_x_var = tk.StringVar(value="1")
+    ttk.Entry(barra2, textvariable=escala_x_var, width=6).pack(side="left")
+    escala_y_var = tk.StringVar(value="1")
+    ttk.Entry(barra2, textvariable=escala_y_var, width=6).pack(side="left", padx=(2, 0))
 
     # --- barra 3: campo ---
     barra3 = ttk.Frame(contenedor)
@@ -674,7 +686,8 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
                 rot,
                 (
                     f"Guía PDF: {ancho_mm:.1f}x{alto_mm:.1f} mm, "
-                    f"/Rotate {rot}°, {info.get('paginas', 1)} pág."
+                    f"/Rotate {rot}°, {info.get('paginas', 1)} pág. "
+                    "(el PDF no se dibuja de fondo: solo dimensiones)"
                 ),
             )
         elif tipo == "imagen":
@@ -689,7 +702,7 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
                         dpi_x = dpi_y = float(dpi)
                 except Exception:
                     dpi_x = dpi_y = None
-            if dpi_x and dpi_y and dpi_x > 0 and dpi_y > 0:
+            if dpi_x and dpi_y and dpi_x >= 150 and dpi_y >= 150:
                 ancho_mm = info["ancho_px"] * 25.4 / dpi_x
                 alto_mm = info["alto_px"] * 25.4 / dpi_y
                 fijar_hoja(
@@ -709,7 +722,8 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
                     estado["rotacion"],
                     (
                         f"Guía imagen: {info['ancho_px']}x{info['alto_px']} px, "
-                        "sin dpi utilizable; escribe ancho/alto en mm."
+                        "dpi ausente o de foto (<150) no se acepta a "
+                        "ciegas; confirma ancho/alto en mm."
                     ),
                 )
         else:
@@ -792,10 +806,16 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
             # contra el área 175x210 (fuera = error, no recorte) y no
             # fusiona trazos (merge_gap=0).
             from .bloques import campos_a_gcode
-            gcode = campos_a_gcode(
+            # Campos medidos sobre la hoja guía -> plotter con
+            # origen/escala; sin guía, origen 0/escala 1 = como antes.
+            campos = campos_hoja_a_plotter(
                 [dict(c) for c in estado["campos"]],
-                comprobar_faltantes=False,
+                origen_x=float(origen_x_var.get()),
+                origen_y=float(origen_y_var.get()),
+                escala_x=float(escala_x_var.get()),
+                escala_y=float(escala_y_var.get()),
             )
+            gcode = campos_a_gcode(campos, comprobar_faltantes=False)
             with open(ruta, "w", encoding="utf-8") as archivo:
                 archivo.write(gcode)
         except Exception as exc:

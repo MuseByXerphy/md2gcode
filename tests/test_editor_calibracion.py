@@ -69,17 +69,16 @@ class CalibracionTest(unittest.TestCase):
         cal = cargar_layout(layout)["calibracion"]
         self.assertAlmostEqual(cal["hoja_ancho_mm"], 203.2)   # 1600/200*25.4
         self.assertAlmostEqual(cal["hoja_alto_mm"], 254.0)    # 1000/100*25.4
-        tr = transformacion(layout)
-        self.assertAlmostEqual(tr["sx"], 203.2 / 800)
-        self.assertAlmostEqual(tr["sy"], 254.0 / 1100)
-        self.assertNotAlmostEqual(tr["sx"], tr["sy"])  # anisótropo real
+        # sx/sy difieren >0.5 %: exportación bloqueada (E1).
+        with self.assertRaises(ValueError):
+            transformacion(layout)
 
     def test_mm_manda_sobre_dpi_y_escala_fina(self):
         layout = _layout_calibrado(dpi_x=72, imagen_ancho_px=9999,
-                                   escala_x=1.02, escala_y=0.98)
+                                   escala_x=1.002, escala_y=0.998)
         tr = transformacion(layout)
-        self.assertAlmostEqual(tr["sx"], 200 * 1.02 / 800)
-        self.assertAlmostEqual(tr["sy"], 275 * 0.98 / 1100)
+        self.assertAlmostEqual(tr["sx"], 200 * 1.002 / 800)
+        self.assertAlmostEqual(tr["sy"], 275 * 0.998 / 1100)
 
     def test_inactiva_o_ausente_es_ajuste_uniforme(self):
         for layout in (_layout_calibrado(activa=False),
@@ -133,26 +132,46 @@ class CalibracionTest(unittest.TestCase):
         sep = [t for t in parse_gcode_strokes(gcode)
                if abs(t[0][1] - 167.0) < 0.01 and abs(t[-1][0] - 112.5) < 0.01]
         self.assertTrue(sep)
-        # PDF: MediaBox 175x210 mm en pt y el separador en los mismos mm.
+        # PDF calibrado: MediaBox = hoja física 200x275 y separador en
+        # coords de hoja (plotter-origen)/escala = (25,199.5)-(125,199.5).
         m = re.search(rb"/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]", pdf)
         self.assertIsNotNone(m)
-        self.assertAlmostEqual(float(m.group(1)) * 25.4 / 72, 175.0, places=2)
-        self.assertAlmostEqual(float(m.group(2)) * 25.4 / 72, 210.0, places=2)
+        self.assertAlmostEqual(float(m.group(1)) * 25.4 / 72, 200.0, places=2)
+        self.assertAlmostEqual(float(m.group(2)) * 25.4 / 72, 275.0, places=2)
         pt = 72 / 25.4
-        self.assertIn(f"{12.5 * pt:.3f} {167.0 * pt:.3f} m".encode(), pdf)
-        self.assertIn(f"{112.5 * pt:.3f} {167.0 * pt:.3f} l".encode(), pdf)
+        self.assertIn(f"{25.0 * pt:.3f} {199.5 * pt:.3f} m".encode(), pdf)
+        self.assertIn(f"{125.0 * pt:.3f} {199.5 * pt:.3f} l".encode(), pdf)
 
-    def test_anisotropo_conserva_esquinas(self):
-        # sx = 0.2, sy = 0.25: la caja física mide 80x15 mm exactos.
+    def test_anisotropo_bloquea_exportacion(self):
         layout = _layout_calibrado(hoja_ancho_mm=160.0, origen_x_mm=0.0)
-        campos, _ = bloques_a_campos(layout)
-        self.assertAlmostEqual(campos[0]["_ancho_fisico_mm"], 80.0)
-        self.assertAlmostEqual(campos[0]["_alto_fisico_mm"], 15.0)
-        gcode, _ = render_bloques(layout)
-        from md2gcode.api import parse_gcode_strokes
-        pts = [p for t in parse_gcode_strokes(gcode) for p in t]
-        self.assertTrue(all(0 <= x <= 175 and 0 <= y <= 210 for x, y in pts))
-        self.assertGreaterEqual(min(x for x, _ in pts), 20.0 - 0.01)
+        with self.assertRaises(ValueError):
+            bloques_a_campos(layout)
+
+    def test_dpi_archivo_prioridad(self):
+        # mm > DPI manual > DPI archivo.
+        base = dict(hoja_ancho_mm=None, hoja_alto_mm=None,
+                    imagen_ancho_px=2480, imagen_alto_px=3508,
+                    dpi_archivo_x=300, dpi_archivo_y=300,
+                    origen_x_mm=0, origen_y_mm=0)
+        cal = cargar_layout(_layout_calibrado(**base))["calibracion"]
+        self.assertAlmostEqual(cal["hoja_ancho_mm"], 2480/300*25.4)
+        cal = cargar_layout(_layout_calibrado(
+            **{**base, "dpi_x": 150, "dpi_y": 150}))["calibracion"]
+        self.assertAlmostEqual(cal["hoja_ancho_mm"], 2480/150*25.4)
+        cal = cargar_layout(_layout_calibrado(
+            **{**base, "hoja_ancho_mm": 210.0}))["calibracion"]
+        self.assertEqual(cal["hoja_ancho_mm"], 210.0)
+
+    def test_campos_hoja_a_plotter(self):
+        from md2gcode.coordenadas import campos_hoja_a_plotter
+        campos = campos_hoja_a_plotter(
+            [{"x": 50, "y": 60, "text": "H", "size": 5, "max_width": 40}],
+            origen_x=-20, origen_y=-35, escala_x=1, escala_y=1)
+        self.assertEqual((campos[0]["x"], campos[0]["y"]), (30.0, 25.0))
+        with self.assertRaises(ValueError):
+            campos_hoja_a_plotter(
+                [{"x": 1, "y": 1, "text": "H", "size": 5}],
+                escala_x=1.1, escala_y=1.0)
 
     def test_cli_pdf_y_gcode_calibrados(self):
         import sys
@@ -243,6 +262,23 @@ cerca(bloques2[0].ancho, 400 * factor, 'ancho reescalado');
 var tr2 = transformacion(perfil2, {activa: true, hoja_ancho_mm: 215.9,
   hoja_alto_mm: 279.4, origen_x_mm: -20.45, origen_y_mm: -34.7});
 cerca(tr2.sx, tr2.sy, 'sx == sy con proporcion de hoja');
+/* DPI archivo PNG pHYs 11811 px/m = 300 dpi aprox y JPEG JFIF. */
+var png = new Uint8Array([0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A,
+  0,0,0,9,0x70,0x48,0x59,0x73,0,0,0x2E,0x23,0,0,0x2E,0x23,1,0,0,0,0]);
+var dpiPng = dpiDesdeBytes(png);
+if (!dpiPng || Math.abs(dpiPng.x - 11811*0.0254) > 1e-6) throw new Error('dpi png');
+var jpg = new Uint8Array([0xFF,0xD8,0xFF,0xE0,0,16,0x4A,0x46,0x49,0x46,0,1,1,1,1,44,1,44,0,0]);
+var dpiJpg = dpiDesdeBytes(jpg);
+if (!dpiJpg || dpiJpg.x !== 300 || dpiJpg.y !== 300) throw new Error('dpi jpg');
+/* Prioridad: DPI manual manda sobre archivo, mm sobre manual. */
+var calP = {activa:true, imagen_ancho_px:2480, imagen_alto_px:3508,
+  dpi_archivo_x:300, dpi_archivo_y:300};
+cerca(hojaMm(calP).ancho, 2480/300*25.4, 'dpi archivo');
+calP.dpi_x = 150; calP.dpi_y = 150;
+cerca(hojaMm(calP).ancho, 2480/150*25.4, 'dpi manual manda');
+calP.hoja_ancho_mm = 210; cerca(hojaMm(calP).ancho, 210, 'mm manda');
+if (!(deformacion({activa:true, hoja_ancho_mm:215.9, hoja_alto_mm:279.4,
+  escala_x:1, escala_y:1}, perfil) > 0.005)) throw new Error('deformacion carta en pagina 800x1100');
 console.log('JS OK');
 """
         with tempfile.TemporaryDirectory() as td:

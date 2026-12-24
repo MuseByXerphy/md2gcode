@@ -2,7 +2,7 @@ import os, re, sys, unittest
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from md2gcode.layout import (
+from layout_model.layout import (
     profile_default, block_default, validate_block,
     move_block, scale_block, rotate_block,
     blocks_to_json, blocks_from_json,

@@ -75,15 +75,17 @@
   <label><input type="checkbox" id="cal-activa" onchange="leerCalibracion()">
     Calibración activa (mapeo 1:1; sin ella, ajuste uniforme al área)</label>
   <div class="fila">
-    <label>Hoja ancho (mm) <input id="cal-hoja-ancho" type="number" step="0.1" value="215.9" onchange="leerCalibracion()"></label>
-    <label>Hoja alto (mm) <input id="cal-hoja-alto" type="number" step="0.1" value="279.4" onchange="leerCalibracion()"></label>
+    <label>Hoja ancho (mm) <input id="cal-hoja-ancho" type="number" step="0.1" placeholder="auto DPI" onchange="leerCalibracion()"></label>
+    <label>Hoja alto (mm) <input id="cal-hoja-alto" type="number" step="0.1" placeholder="auto DPI" onchange="leerCalibracion()"></label>
   </div>
   <div class="fila">
     <label>DPI x <input id="cal-dpi-x" type="number" step="1" placeholder="300" onchange="leerCalibracion()"></label>
     <label>DPI y <input id="cal-dpi-y" type="number" step="1" placeholder="300" onchange="leerCalibracion()"></label>
   </div>
-  <p class="nota">Si hay tamaño en mm, manda sobre DPI. Borra los mm para
-     usar DPI × píxeles de la imagen.</p>
+  <p class="nota">Prioridad: mm explícitos &gt; DPI manual &gt; DPI del
+     archivo (PNG pHYs / JPEG JFIF-EXIF, leído al cargar) &gt; se pide el
+     dato. Los mm vienen vacíos: un escaneo A4 ya no se deforma como
+     carta. Si sx/sy difieren &gt;0.5 % la exportación se bloquea.</p>
   <div class="fila">
     <label>Origen x (mm) <input id="cal-origen-x" type="number" step="0.1" value="-20.45" onchange="leerCalibracion()"></label>
     <label>Origen y (mm) <input id="cal-origen-y" type="number" step="0.1" value="-34.7" onchange="leerCalibracion()"></label>
@@ -131,15 +133,82 @@ var AREA_W = 175, AREA_H = 210; /* área útil portrait, mm */
 
 function hojaMm(cal) {
   if (!cal || !cal.activa) return null;
-  function eje(mm, px, dpi) {
+  function eje(mm, px, dpiManual, dpiArchivo) {
     if (mm > 0) return mm;
+    var dpi = dpiManual > 0 ? dpiManual : dpiArchivo;
     if (px > 0 && dpi > 0) return px / dpi * 25.4;
     return null;
   }
-  var ancho = eje(cal.hoja_ancho_mm, cal.imagen_ancho_px, cal.dpi_x);
-  var alto = eje(cal.hoja_alto_mm, cal.imagen_alto_px, cal.dpi_y);
+  var ancho = eje(cal.hoja_ancho_mm, cal.imagen_ancho_px, cal.dpi_x,
+                  cal.dpi_archivo_x);
+  var alto = eje(cal.hoja_alto_mm, cal.imagen_alto_px, cal.dpi_y,
+                 cal.dpi_archivo_y);
   if (ancho === null || alto === null) return null;
   return {ancho: ancho, alto: alto};
+}
+function deformacion(cal, perfil) {
+  var tr = transformacion(perfil, cal);
+  if (!tr.calibrada) return 0;
+  return Math.abs(tr.sx - tr.sy) / Math.max(tr.sx, tr.sy);
+}
+/* DPI del archivo: PNG pHYs, JPEG JFIF (APP0) y EXIF (APP1).
+   bytes: Uint8Array. Devuelve {x, y, fuente} o null. */
+function dpiDesdeBytes(b) {
+  function u32be(o) { return b[o] * 16777216 + b[o+1] * 65536 + b[o+2] * 256 + b[o+3]; }
+  function u16be(o) { return b[o] * 256 + b[o+1]; }
+  if (b.length > 8 && b[0] === 0x89 && b[1] === 0x50) { /* PNG */
+    var o = 8;
+    while (o + 12 <= b.length) {
+      var len = u32be(o), tipo = String.fromCharCode(b[o+4], b[o+5], b[o+6], b[o+7]);
+      if (tipo === 'pHYs' && len >= 9 && b[o+16] === 1) {
+        return {x: u32be(o+8) * 0.0254, y: u32be(o+12) * 0.0254,
+                fuente: 'PNG pHYs'};
+      }
+      if (tipo === 'IEND') break;
+      o += 12 + len;
+    }
+    return null;
+  }
+  if (b.length > 4 && b[0] === 0xFF && b[1] === 0xD8) { /* JPEG */
+    var p = 2, exif = null;
+    while (p + 4 <= b.length && b[p] === 0xFF) {
+      var marca = b[p+1], segLen = u16be(p+2);
+      if (marca === 0xE0 && segLen >= 16 &&
+          String.fromCharCode(b[p+4], b[p+5], b[p+6], b[p+7]) === 'JFIF') {
+        var unidad = b[p+11], dx = u16be(p+12), dy = u16be(p+14);
+        if (unidad === 1 && dx > 0) return {x: dx, y: dy, fuente: 'JPEG JFIF'};
+        if (unidad === 2 && dx > 0) return {x: dx * 2.54, y: dy * 2.54,
+                                             fuente: 'JPEG JFIF'};
+      }
+      if (marca === 0xE1 && segLen > 14 &&
+          String.fromCharCode(b[p+4], b[p+5], b[p+6], b[p+7]) === 'Exif') {
+        exif = p + 10; /* inicio TIFF */
+      }
+      if (marca === 0xDA) break;
+      p += 2 + segLen;
+    }
+    if (exif !== null) {
+      var le = b[exif] === 0x49;
+      function u16(o) { return le ? b[o] + b[o+1] * 256 : u16be(o); }
+      function u32(o) { return le ? b[o] + b[o+1] * 256 + b[o+2] * 65536 +
+                        b[o+3] * 16777216 : u32be(o); }
+      var ifd = exif + u32(exif + 4), n = u16(ifd), rx = null, ry = null, ru = 2;
+      for (var i = 0; i < n; i++) {
+        var e = ifd + 2 + i * 12, tag = u16(e);
+        if (tag === 282 || tag === 283) {
+          var off = exif + u32(e + 8), den = u32(off + 4);
+          var val = den ? u32(off) / den : null;
+          if (tag === 282) rx = val; else ry = val;
+        }
+        if (tag === 296) ru = u16(e + 8);
+      }
+      if (rx > 0 && ry > 0) {
+        var f = ru === 3 ? 2.54 : 1;
+        return {x: rx * f, y: ry * f, fuente: 'JPEG EXIF'};
+      }
+    }
+  }
+  return null;
 }
 /* Página (origen sup. izq., Y abajo) -> mm (origen inf. izq., Y arriba):
    mm = (ox + px*sx, oy + (pag_h - py)*sy). Sin calibración válida,
@@ -240,8 +309,10 @@ var bg = document.getElementById('bg');
 var areaUtil = document.getElementById('area-util');
 var blocks = [];
 var selected = null;
-var calibracion = {activa: false, hoja_ancho_mm: 215.9, hoja_alto_mm: 279.4,
-                   dpi_x: null, dpi_y: null, imagen_ancho_px: null,
+var calibracion = {activa: false, hoja_ancho_mm: null, hoja_alto_mm: null,
+                   dpi_x: null, dpi_y: null,
+                   dpi_archivo_x: null, dpi_archivo_y: null,
+                   imagen_ancho_px: null,
                    imagen_alto_px: null, origen_x_mm: -20.45,
                    origen_y_mm: -34.7, escala_x: 1, escala_y: 1,
                    opacidad: 0.45};
@@ -356,11 +427,18 @@ function actualizarInfoCalibracion(tr) {
                 tr.sy.toFixed(4) + ' mm por unidad (x/y).');
     if (calibracion.imagen_ancho_px) {
       lineas.push('Imagen: ' + calibracion.imagen_ancho_px + '×' +
-                  calibracion.imagen_alto_px + ' px.');
+                  calibracion.imagen_alto_px + ' px' +
+                  (calibracion.dpi_archivo_x ?
+                   ', DPI archivo ' + calibracion.dpi_archivo_x.toFixed(0) +
+                   '×' + calibracion.dpi_archivo_y.toFixed(0) : '') + '.');
+    }
+    if (deformacion(calibracion, perfil) > 0.005) {
+      lineas.push('FUERA: sx/sy difieren >0.5 %, exportación bloqueada ' +
+                  '(revisa mm/DPI).');
     }
   } else if (calibracion.activa) {
-    lineas.push('Calibración activa pero incompleta: falta tamaño mm ' +
-                'o DPI+imagen; se usa ajuste uniforme.');
+    lineas.push('Calibración activa pero incompleta: falta tamaño mm, ' +
+                'DPI manual o DPI del archivo; escribe mm o DPI.');
   } else {
     lineas.push('Sin calibración: ajuste uniforme de la página al área.');
   }
@@ -422,6 +500,12 @@ function sincronizarCalibracion() {
 function cargarFondo() {
   var f = document.getElementById('bg-file').files[0];
   if (!f) return;
+  f.arrayBuffer().then(function (buf) {
+    var dpi = dpiDesdeBytes(new Uint8Array(buf));
+    calibracion.dpi_archivo_x = dpi ? dpi.x : null;
+    calibracion.dpi_archivo_y = dpi ? dpi.y : null;
+    render();
+  }).catch(function () { /* sin DPI de archivo: mm/manual */ });
   var url = URL.createObjectURL(f);
   bg.onload = function () {
     calibracion.imagen_ancho_px = bg.naturalWidth;
@@ -439,6 +523,8 @@ function quitarFondo() {
   bg.style.display = 'none';
   calibracion.imagen_ancho_px = null;
   calibracion.imagen_alto_px = null;
+  calibracion.dpi_archivo_x = null;
+  calibracion.dpi_archivo_y = null;
   render();
 }
 
@@ -665,10 +751,24 @@ function layoutJSON() {
   return JSON.stringify(
     {blocks: blocks, perfil: perfil, calibracion: calibracion}, null, 2);
 }
+function exportBloqueada() {
+  if (calibracion.activa && !hojaMm(calibracion)) {
+    alert('Falta el tamaño físico: escribe mm o DPI del escaneo.');
+    return true;
+  }
+  if (deformacion(calibracion, perfil) > 0.005) {
+    alert('sx/sy difieren >0.5 %: el escaneo se deformaría. ' +
+          'Revisa tamaño mm/DPI antes de exportar.');
+    return true;
+  }
+  return false;
+}
 function exportJSON() {
+  if (exportBloqueada()) return;
   document.getElementById('jsonarea').value = layoutJSON();
 }
 function downloadJSON() {
+  if (exportBloqueada()) return;
   var blob = new Blob([layoutJSON()], {type: 'application/json'});
   var url = URL.createObjectURL(blob);
   var a = document.createElement('a');

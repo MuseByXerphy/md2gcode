@@ -21,7 +21,10 @@ Con ``calibracion`` activa (hoja guía escaneada de fondo en el editor)
 el mapeo es 1:1 contra la hoja física, no un ajuste al área: la
 página del editor representa el área física que abarca la imagen
 (``hoja_ancho_mm``/``hoja_alto_mm``, o ``imagen_*_px / dpi_* * 25.4``
-con dpi por eje; si vienen ambos, manda el tamaño en mm).
+con dpi por eje. Prioridad por eje: mm explícitos > DPI manual >
+DPI del archivo (``dpi_archivo_*``, leído por el editor del PNG/JPEG)
+> error pidiendo el dato. Si sx y sy difieren más de 0.5 % la
+exportación se bloquea: sería deformación, no calibración fina).
 ``origen_x_mm``/``origen_y_mm`` es dónde cae la esquina inferior
 izquierda de esa hoja en coordenadas del plotter (puede ser negativo
 si la hoja es más grande que el área útil, p. ej. carta centrada), y
@@ -195,22 +198,26 @@ def _normalizar_calibracion(cruda):
         return None
     cal = {}
     for clave in ("hoja_ancho_mm", "hoja_alto_mm", "dpi_x", "dpi_y",
+                  "dpi_archivo_x", "dpi_archivo_y",
                   "imagen_ancho_px", "imagen_alto_px"):
         valor = _cal_numero(cruda, clave)
         if valor is not None and valor <= 0:
             raise ValueError(f"calibracion.{clave} debe ser positivo")
         cal[clave] = valor
     # Tamaño físico por eje: mm directo manda sobre px/dpi.
-    for eje, mm, px, dpi in (("ancho", "hoja_ancho_mm",
-                              "imagen_ancho_px", "dpi_x"),
-                             ("alto", "hoja_alto_mm",
-                              "imagen_alto_px", "dpi_y")):
+    for eje, mm, px, dpi, dpi_arch in (
+            ("ancho", "hoja_ancho_mm", "imagen_ancho_px", "dpi_x",
+             "dpi_archivo_x"),
+            ("alto", "hoja_alto_mm", "imagen_alto_px", "dpi_y",
+             "dpi_archivo_y")):
         if cal[mm] is None:
-            if cal[px] is None or cal[dpi] is None:
+            dpi_efectivo = cal[dpi] if cal[dpi] is not None else cal[dpi_arch]
+            if cal[px] is None or dpi_efectivo is None:
                 raise ValueError(
                     f"calibracion: falta el {eje} físico de la hoja "
-                    f"({mm}, o {px} + {dpi})")
-            cal[mm] = cal[px] / cal[dpi] * 25.4
+                    f"({mm}, o {px} + {dpi}/{dpi_arch}); "
+                    "escribe el tamaño en mm o los DPI del escaneo")
+            cal[mm] = cal[px] / dpi_efectivo * 25.4
     cal["origen_x_mm"] = _cal_numero(cruda, "origen_x_mm", 0.0)
     cal["origen_y_mm"] = _cal_numero(cruda, "origen_y_mm", 0.0)
     for clave in ("escala_x", "escala_y"):
@@ -246,10 +253,19 @@ def transformacion(layout, area_w=175.0, area_h=210.0):
                 "ox": (area_w - pag_w * s) / 2.0,
                 "oy": (area_h - pag_h * s) / 2.0,
                 "pag_w": pag_w, "pag_h": pag_h, "calibrada": False}
-    return {"sx": cal["hoja_ancho_mm"] * cal["escala_x"] / pag_w,
-            "sy": cal["hoja_alto_mm"] * cal["escala_y"] / pag_h,
+    sx = cal["hoja_ancho_mm"] * cal["escala_x"] / pag_w
+    sy = cal["hoja_alto_mm"] * cal["escala_y"] / pag_h
+    if abs(sx - sy) / max(sx, sy) > 0.005:
+        raise ValueError(
+            f"calibracion: sx={sx:.4f} y sy={sy:.4f} difieren más de "
+            "0.5 %; el escaneo se deformaría. Revisa tamaño mm/DPI "
+            "de la hoja antes de exportar")
+    return {"sx": sx, "sy": sy,
             "ox": cal["origen_x_mm"], "oy": cal["origen_y_mm"],
-            "pag_w": pag_w, "pag_h": pag_h, "calibrada": True}
+            "pag_w": pag_w, "pag_h": pag_h, "calibrada": True,
+            "hoja_ancho_mm": cal["hoja_ancho_mm"],
+            "hoja_alto_mm": cal["hoja_alto_mm"],
+            "escala_x": cal["escala_x"], "escala_y": cal["escala_y"]}
 
 
 def _texto_bloque(b):
@@ -555,11 +571,12 @@ def render_bloques_pdf(layout, font_key="sans", font_path=None,
                        comprobar_faltantes=True):
     """Layout del editor -> (pdf_bytes, avisos), página 1:1.
 
-    PDF vectorial de una página con MediaBox exacto del área útil
-    (175x210 mm en portrait): impreso al 100 % los trazos caen en los
-    mismos mm que el G-code, porque salen de los mismos segmentos.
-    Sin reportlab (stdlib) y sin recorte: trazo fuera del área es
-    error antes de emitir, no clamp silencioso.
+    PDF vectorial de una página 1:1. Sin calibración, MediaBox del
+    área útil (175x210 mm portrait) y coordenadas del plotter. Con
+    calibración de hoja guía, MediaBox = hoja física y cada punto se
+    pasa de plotter a hoja: hoja=(plotter-origen)/escala, así impreso
+    al 100 % cae sobre el mismo lugar del escaneo/plantilla. Los
+    segmentos son los mismos del G-code; sin recorte silencioso.
     """
     from . import config
     from .model import Segment
@@ -574,8 +591,23 @@ def render_bloques_pdf(layout, font_key="sans", font_path=None,
     segs.extend(Segment(list(puntos)) for puntos in separadores)
     _validar_dentro(segs, "PDF")
 
-    ancho_pt = config.AREA_W * _PT_POR_MM
-    alto_pt = config.AREA_H * _PT_POR_MM
+    cal = cargar_layout(layout)["calibracion"]
+    if cal is not None:
+        hoja_w, hoja_h = cal["hoja_ancho_mm"], cal["hoja_alto_mm"]
+        segs = [Segment([((x - cal["origen_x_mm"]) / cal["escala_x"],
+                           (y - cal["origen_y_mm"]) / cal["escala_y"])
+                          for x, y in seg.pts]) for seg in segs]
+        for seg in segs:
+            for px, py in seg.pts:
+                if not (-_TOL_MM <= px <= hoja_w + _TOL_MM
+                        and -_TOL_MM <= py <= hoja_h + _TOL_MM):
+                    raise ValueError(
+                        f"trazo fuera de la hoja física {hoja_w:g}x"
+                        f"{hoja_h:g} mm en PDF ({px:.2f}, {py:.2f})")
+    else:
+        hoja_w, hoja_h = config.AREA_W, config.AREA_H
+    ancho_pt = hoja_w * _PT_POR_MM
+    alto_pt = hoja_h * _PT_POR_MM
     cmds = [f"{0.3 * _PT_POR_MM:.3f} w", "1 J", "1 j", "0 G"]
     for seg in segs:
         if len(seg.pts) < 2:
