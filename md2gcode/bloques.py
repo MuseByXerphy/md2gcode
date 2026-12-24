@@ -8,13 +8,31 @@ sentido horario visual (CSS, origen de transformación en la esquina
 superior izquierda), ``escala`` y ``contenido``/``estilo``.
 
 Mapeo a la máquina (mm, origen inferior izquierdo, Y hacia arriba):
-ajuste uniforme sin deformar de la página del perfil al área del
-plotter (175x210 mm en portrait, 210x175 en landscape), centrado en el
-eje que sobre. ``estilo.tamano`` está en unidades de página, así que el
-tamaño en mm es ``tamano * escala * s`` con ``s`` la escala uniforme;
-con la página por defecto (800x1100) un párrafo de 26 sale a unos
-5.0 mm de caja, usable para pluma. Es fiel al layout: cambiar la
-página/tamaños en el editor cambia el tamaño, no se estira al convertir.
+sin calibración, ajuste uniforme sin deformar de la página del perfil
+al área del plotter (175x210 mm en portrait, 210x175 en landscape),
+centrado en el eje que sobre. ``estilo.tamano`` está en unidades de
+página, así que el tamaño en mm es ``tamano * escala * s`` con ``s``
+la escala uniforme; con la página por defecto (800x1100) un párrafo
+de 26 sale a unos 5.0 mm de caja, usable para pluma. Es fiel al
+layout: cambiar la página/tamaños en el editor cambia el tamaño, no
+se estira al convertir.
+
+Con ``calibracion`` activa (hoja guía escaneada de fondo en el editor)
+el mapeo es 1:1 contra la hoja física, no un ajuste al área: la
+página del editor representa el área física que abarca la imagen
+(``hoja_ancho_mm``/``hoja_alto_mm``, o ``imagen_*_px / dpi_* * 25.4``
+con dpi por eje; si vienen ambos, manda el tamaño en mm).
+``origen_x_mm``/``origen_y_mm`` es dónde cae la esquina inferior
+izquierda de esa hoja en coordenadas del plotter (puede ser negativo
+si la hoja es más grande que el área útil, p. ej. carta centrada), y
+``escala_x``/``escala_y`` es el ajuste fino de registro. La escala
+puede ser anisótropa (``sx != sy``): las esquinas de cada bloque y
+los separadores caen exactos en mm, el alto del glifo sigue ``sy`` y
+el trazo se deforma en x por ``sx/sy`` para conservar el sitio
+relativo sobre la guía. ``opacidad`` es solo de la guía en pantalla;
+no entra al G-code ni al PDF. Bloque o trazo fuera del área útil es
+error, nunca recorte silencioso. La imagen de fondo no viaja en el
+JSON, solo su calibración.
 
 La conversión pura (``bloques_a_campos``) solo usa la stdlib. El motor
 (TextEngine, fields, writers) se importa dentro de ``render_bloques``
@@ -104,6 +122,15 @@ def cargar_layout(texto):
         pagina[clave] = valor
     perfil["pagina"] = pagina
 
+    # Calibración de hoja guía: hermana de blocks/perfil en el JSON
+    # exportado; se acepta también dentro de perfil por compatibilidad.
+    cruda_cal = datos.get("calibracion")
+    if cruda_cal is None:
+        cruda_cal = perfil.pop("calibracion", None)
+    else:
+        perfil.pop("calibracion", None)
+    calibracion = _normalizar_calibracion(cruda_cal)
+
     bloques = []
     ids = set()
     for i, crudo in enumerate(datos["blocks"]):
@@ -144,7 +171,85 @@ def cargar_layout(texto):
                              f"{estilo.get('alineacion')!r}")
         b["estilo"] = estilo
         bloques.append(b)
-    return {"blocks": bloques, "perfil": perfil}
+    return {"blocks": bloques, "perfil": perfil,
+            "calibracion": calibracion}
+
+
+def _cal_numero(cal, clave, defecto=None):
+    if cal.get(clave) is None:
+        return defecto
+    return _numero(cal[clave], f"calibracion.{clave}", "-")
+
+
+def _normalizar_calibracion(cruda):
+    """Valida la calibración de hoja guía; None si no hay o está inactiva.
+
+    Devuelve el dict normalizado con ``hoja_ancho_mm``/``hoja_alto_mm``
+    ya derivados (de mm directos o de px/dpi por eje).
+    """
+    if cruda is None:
+        return None
+    if not isinstance(cruda, dict):
+        raise ValueError("calibracion debe ser un objeto")
+    if not cruda.get("activa", True):
+        return None
+    cal = {}
+    for clave in ("hoja_ancho_mm", "hoja_alto_mm", "dpi_x", "dpi_y",
+                  "imagen_ancho_px", "imagen_alto_px"):
+        valor = _cal_numero(cruda, clave)
+        if valor is not None and valor <= 0:
+            raise ValueError(f"calibracion.{clave} debe ser positivo")
+        cal[clave] = valor
+    # Tamaño físico por eje: mm directo manda sobre px/dpi.
+    for eje, mm, px, dpi in (("ancho", "hoja_ancho_mm",
+                              "imagen_ancho_px", "dpi_x"),
+                             ("alto", "hoja_alto_mm",
+                              "imagen_alto_px", "dpi_y")):
+        if cal[mm] is None:
+            if cal[px] is None or cal[dpi] is None:
+                raise ValueError(
+                    f"calibracion: falta el {eje} físico de la hoja "
+                    f"({mm}, o {px} + {dpi})")
+            cal[mm] = cal[px] / cal[dpi] * 25.4
+    cal["origen_x_mm"] = _cal_numero(cruda, "origen_x_mm", 0.0)
+    cal["origen_y_mm"] = _cal_numero(cruda, "origen_y_mm", 0.0)
+    for clave in ("escala_x", "escala_y"):
+        cal[clave] = _cal_numero(cruda, clave, 1.0)
+        if cal[clave] <= 0:
+            raise ValueError(f"calibracion.{clave} debe ser positiva")
+    cal["opacidad"] = _cal_numero(cruda, "opacidad", 0.45)
+    if not (0.0 <= cal["opacidad"] <= 1.0):
+        raise ValueError("calibracion.opacidad debe estar entre 0 y 1")
+    cal["activa"] = True
+    return cal
+
+
+def transformacion(layout, area_w=175.0, area_h=210.0):
+    """Página del editor -> mm del plotter: {sx, sy, ox, oy, ...}.
+
+    Un punto de página (px, py) con origen superior izquierdo cae en
+    ``(ox + px*sx, oy + (pag_h - py)*sy)`` mm. Sin calibración es el
+    ajuste uniforme centrado de siempre (sx == sy); con calibración
+    activa es el mapeo 1:1 de la hoja guía (ver docstring del módulo).
+    """
+    datos = cargar_layout(layout)
+    pag_w = datos["perfil"]["pagina"]["ancho"]
+    pag_h = datos["perfil"]["pagina"]["alto"]
+    area_w = _numero(area_w, "area_w", "-")
+    area_h = _numero(area_h, "area_h", "-")
+    if area_w <= 0 or area_h <= 0:
+        raise ValueError("el área debe ser positiva")
+    cal = datos["calibracion"]
+    if cal is None:
+        s = min(area_w / pag_w, area_h / pag_h)
+        return {"sx": s, "sy": s,
+                "ox": (area_w - pag_w * s) / 2.0,
+                "oy": (area_h - pag_h * s) / 2.0,
+                "pag_w": pag_w, "pag_h": pag_h, "calibrada": False}
+    return {"sx": cal["hoja_ancho_mm"] * cal["escala_x"] / pag_w,
+            "sy": cal["hoja_alto_mm"] * cal["escala_y"] / pag_h,
+            "ox": cal["origen_x_mm"], "oy": cal["origen_y_mm"],
+            "pag_w": pag_w, "pag_h": pag_h, "calibrada": True}
 
 
 def _texto_bloque(b):
@@ -178,15 +283,10 @@ def bloques_a_campos(layout, area_w=175.0, area_h=210.0):
     """
     datos = cargar_layout(layout)
     perfil = datos["perfil"]
-    pag_w = perfil["pagina"]["ancho"]
-    pag_h = perfil["pagina"]["alto"]
+    tr = transformacion(datos, area_w, area_h)
+    pag_h, sx, sy, ox, oy = tr["pag_h"], tr["sx"], tr["sy"], tr["ox"], tr["oy"]
     area_w = _numero(area_w, "area_w", "-")
     area_h = _numero(area_h, "area_h", "-")
-    if area_w <= 0 or area_h <= 0:
-        raise ValueError("el área debe ser positiva")
-    s = min(area_w / pag_w, area_h / pag_h)
-    ox = (area_w - pag_w * s) / 2.0
-    oy = (area_h - pag_h * s) / 2.0
 
     campos = []
     separadores = []
@@ -200,8 +300,8 @@ def bloques_a_campos(layout, area_w=175.0, area_h=210.0):
             # coords de pantalla (Y abajo) sobre la esquina del bloque.
             dx = (lx * cos_r - ly * sin_r) * esc
             dy = (lx * sin_r + ly * cos_r) * esc
-            return (ox + (b["x"] + dx) * s,
-                    oy + (pag_h - (b["y"] + dy)) * s)
+            return (ox + (b["x"] + dx) * sx,
+                    oy + (pag_h - (b["y"] + dy)) * sy)
 
         for lx, ly in ((0, 0), (b["ancho"], 0), (0, b["alto"]),
                        (b["ancho"], b["alto"])):
@@ -221,7 +321,11 @@ def bloques_a_campos(layout, area_w=175.0, area_h=210.0):
         if not texto.strip():
             continue
         tam = b["estilo"]["tamano"]
-        size = tam * esc * s
+        # El alto del glifo sigue sy; el layout horizontal se hace en
+        # unidades de página escaladas por sy (wrap fiel a la vista) y
+        # el trazo se deforma en x por sx/sy al pasar a mm, para que
+        # cada punto conserve su sitio relativo sobre la guía.
+        size = tam * esc * sy
         if not (0.5 <= size <= 50.0):
             raise ValueError(f"bloque {b['id']}: tamaño resultante {size:.2f} mm "
                              "fuera de 0.5-50 mm")
@@ -237,16 +341,21 @@ def bloques_a_campos(layout, area_w=175.0, area_h=210.0):
             "align": align,
             # CSS horario visual = antihorario negativo en mm (Y arriba).
             "angle": -b["rotacion"],
-            "line_height": _alto_renglon_px(b, perfil) * esc * s,
+            "line_height": _alto_renglon_px(b, perfil) * esc * sy,
             "_bloque_id": b["id"],
-            "_alto_mm": b["alto"] * esc * s,
-            "_ancho_mm": b["ancho"] * esc * s,
+            "_alto_mm": b["alto"] * esc * sy,
+            "_ancho_mm": b["ancho"] * esc * sy,
+            "_ancho_fisico_mm": b["ancho"] * esc * sx,
+            "_alto_fisico_mm": b["alto"] * esc * sy,
             "_tipo": b["tipo"],
             "_origen_mm": a_mm(0, 0),
             "_rotacion": b["rotacion"],
+            "_transformacion": tr,
+            "_bloque_xy": (b["x"], b["y"]),
+            "_escala": esc,
         }
         if b["tipo"] != "codigo":
-            campo["max_width"] = b["ancho"] * esc * s
+            campo["max_width"] = b["ancho"] * esc * sy
         campos.append(campo)
     return campos, separadores
 
@@ -318,8 +427,20 @@ def _comprobar_faltantes(eng, textos, ruta_plantilla):
         raise FaltantesError(faltan, ruta)
 
 
-def _escribir_gcode(segs, font_key, merge_gap, separadores=()):
+def _validar_dentro(segs, que="salida"):
+    """Error si algún trazo sale del área útil: nada de recorte."""
     from . import config
+
+    for seg in segs:
+        for px, py in seg.pts:
+            if not (-_TOL_MM <= px <= config.AREA_W + _TOL_MM
+                    and -_TOL_MM <= py <= config.AREA_H + _TOL_MM):
+                raise ValueError(
+                    f"trazo fuera del área {config.AREA_W:g}x{config.AREA_H:g} mm "
+                    f"en ({px:.2f}, {py:.2f}); no se emite {que} fuera de máquina")
+
+
+def _escribir_gcode(segs, font_key, merge_gap, separadores=()):
     from .model import Segment
     from .optimize import process_segments
     from .writers import GCodeWriter
@@ -327,13 +448,7 @@ def _escribir_gcode(segs, font_key, merge_gap, separadores=()):
     segs = process_segments(segs, merge_gap)
     # Separadores después del merge: que no se suelden a trazos cercanos.
     segs.extend(Segment(list(puntos)) for puntos in separadores)
-    for seg in segs:
-        for px, py in seg.pts:
-            if not (-_TOL_MM <= px <= config.AREA_W + _TOL_MM
-                    and -_TOL_MM <= py <= config.AREA_H + _TOL_MM):
-                raise ValueError(
-                    f"trazo fuera del área {config.AREA_W:g}x{config.AREA_H:g} mm "
-                    f"en ({px:.2f}, {py:.2f}); no se emite G-code fuera de máquina")
+    _validar_dentro(segs, "G-code")
     writer = GCodeWriter(page=1, font_name=font_key)
     writer.header()
     writer.emit(segs)
@@ -341,18 +456,16 @@ def _escribir_gcode(segs, font_key, merge_gap, separadores=()):
     return writer.get()
 
 
-def render_bloques(layout, font_key="sans", font_path=None,
-                   orientation="portrait", merge_gap=0.0,
-                   human_jitter=None, ruta_plantilla=None,
-                   comprobar_faltantes=True):
-    """Layout del editor -> (gcode, avisos). Una sola página.
+def _segmentos_bloques(layout, font_key="sans", font_path=None,
+                       orientation="portrait", human_jitter=None,
+                       ruta_plantilla=None, comprobar_faltantes=True):
+    """Layout -> (segmentos mm, separadores mm, avisos), sin escribir.
 
-    Reutiliza el motor real (TextEngine + process_segments +
-    GCodeWriter), dibujando cada bloque en su marco local sin recorte
-    y transformando los trazos a mm de página, con la comprobación de
-    glifos faltantes como texto plano (aborta con FaltantesError y
-    plantilla, sin G-code a medias). Sin jitter salvo que se pase
-    explícito: el editor promete la posición que el usuario acomodó.
+    Reutiliza el motor real (TextEngine), dibujando cada bloque en su
+    marco local sin recorte y transformando los trazos a mm con la
+    misma transformación página->mm de ``bloques_a_campos`` (ajuste
+    uniforme o calibración 1:1 de hoja guía). G-code y PDF salen de
+    estos mismos segmentos: mismos lugares en ambas salidas.
     """
     from . import config
     from .model import Segment
@@ -390,21 +503,110 @@ def render_bloques(layout, font_key="sans", font_path=None,
         locales = _segmentos_sin_recorte(
             eng, lineas, campo["size"], campo["line_height"],
             campo["align"], ancho_mm)
-        # Local (y arriba, origen esquina superior izquierda) -> página:
-        # rotación horaria visual sobre esa esquina.
+        # Local (mm escalados por sy, y arriba, origen esquina superior
+        # izquierda) -> unidades de página sin escalar -> rotación
+        # horaria visual sobre esa esquina -> mm con sx/sy. Con sx==sy
+        # es idéntico a la transformación uniforme de siempre.
+        tr = campo["_transformacion"]
+        esc = campo["_escala"]
+        bx, by = campo["_bloque_xy"]
         rad = math.radians(campo["_rotacion"])
         cos_r, sin_r = math.cos(rad), math.sin(rad)
-        ox, oy = campo["_origen_mm"]
         for seg in locales:
             puntos = []
             for lx, ly in seg.pts:
-                ly_abajo = -ly
-                dx = lx * cos_r - ly_abajo * sin_r
-                dy = lx * sin_r + ly_abajo * cos_r
-                puntos.append((ox + dx, oy - dy))
+                px = lx / (tr["sy"] * esc)
+                py = -ly / (tr["sy"] * esc)
+                dx = (px * cos_r - py * sin_r) * esc
+                dy = (px * sin_r + py * cos_r) * esc
+                puntos.append((tr["ox"] + (bx + dx) * tr["sx"],
+                               tr["oy"] + (tr["pag_h"] - (by + dy)) * tr["sy"]))
             segs.append(Segment(puntos))
 
+    return segs, separadores, avisos
+
+
+def render_bloques(layout, font_key="sans", font_path=None,
+                   orientation="portrait", merge_gap=0.0,
+                   human_jitter=None, ruta_plantilla=None,
+                   comprobar_faltantes=True):
+    """Layout del editor -> (gcode, avisos). Una sola página.
+
+    GCodeWriter sobre los segmentos de ``_segmentos_bloques``, con la
+    comprobación de glifos faltantes como texto plano (aborta con
+    FaltantesError y plantilla, sin G-code a medias). Sin jitter salvo
+    que se pase explícito: el editor promete la posición que el
+    usuario acomodó sobre la guía.
+    """
+    segs, separadores, avisos = _segmentos_bloques(
+        layout, font_key=font_key, font_path=font_path,
+        orientation=orientation, human_jitter=human_jitter,
+        ruta_plantilla=ruta_plantilla,
+        comprobar_faltantes=comprobar_faltantes)
     return _escribir_gcode(segs, font_key, merge_gap, separadores), avisos
+
+
+_PT_POR_MM = 72.0 / 25.4
+
+
+def render_bloques_pdf(layout, font_key="sans", font_path=None,
+                       orientation="portrait", merge_gap=0.0,
+                       human_jitter=None, ruta_plantilla=None,
+                       comprobar_faltantes=True):
+    """Layout del editor -> (pdf_bytes, avisos), página 1:1.
+
+    PDF vectorial de una página con MediaBox exacto del área útil
+    (175x210 mm en portrait): impreso al 100 % los trazos caen en los
+    mismos mm que el G-code, porque salen de los mismos segmentos.
+    Sin reportlab (stdlib) y sin recorte: trazo fuera del área es
+    error antes de emitir, no clamp silencioso.
+    """
+    from . import config
+    from .model import Segment
+    from .optimize import process_segments
+
+    segs, separadores, avisos = _segmentos_bloques(
+        layout, font_key=font_key, font_path=font_path,
+        orientation=orientation, human_jitter=human_jitter,
+        ruta_plantilla=ruta_plantilla,
+        comprobar_faltantes=comprobar_faltantes)
+    segs = process_segments(segs, merge_gap)
+    segs.extend(Segment(list(puntos)) for puntos in separadores)
+    _validar_dentro(segs, "PDF")
+
+    ancho_pt = config.AREA_W * _PT_POR_MM
+    alto_pt = config.AREA_H * _PT_POR_MM
+    cmds = [f"{0.3 * _PT_POR_MM:.3f} w", "1 J", "1 j", "0 G"]
+    for seg in segs:
+        if len(seg.pts) < 2:
+            continue
+        x0, y0 = seg.pts[0]
+        cmds.append(f"{x0 * _PT_POR_MM:.3f} {y0 * _PT_POR_MM:.3f} m")
+        for x, y in seg.pts[1:]:
+            cmds.append(f"{x * _PT_POR_MM:.3f} {y * _PT_POR_MM:.3f} l")
+        cmds.append("S")
+    stream = ("\n".join(cmds) + "\n").encode("ascii")
+    objs = {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>",
+        2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "
+            + f"{ancho_pt:.3f} {alto_pt:.3f}".encode()
+            + b"] /Contents 4 0 R >>"),
+        4: (b"<< /Length " + str(len(stream)).encode()
+            + b" >>\nstream\n" + stream + b"endstream"),
+    }
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = [0] * 5
+    for obj_id in range(1, 5):
+        offsets[obj_id] = len(out)
+        out += f"{obj_id} 0 obj\n".encode() + objs[obj_id] + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 5\n0000000000 65535 f \n"
+    for obj_id in range(1, 5):
+        out += f"{offsets[obj_id]:010d} 00000 n \n".encode()
+    out += (b"trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n"
+            + str(xref).encode() + b"\n%%EOF\n")
+    return bytes(out), avisos
 
 
 def campos_a_gcode(campos, font_key="sans", font_path=None,
@@ -482,4 +684,17 @@ def generar_gcode_bloques(ruta_json, ruta_salida, **kwargs):
     salida = Path(ruta_salida)
     salida.parent.mkdir(parents=True, exist_ok=True)
     salida.write_text(gcode, encoding="utf-8")
+    return salida, avisos
+
+
+def generar_pdf_bloques(ruta_json, ruta_salida, **kwargs):
+    """Como ``generar_gcode_bloques`` pero PDF 1:1 del área útil."""
+    texto = Path(ruta_json).read_text(encoding="utf-8")
+    if "ruta_plantilla" not in kwargs:
+        kwargs["ruta_plantilla"] = str(
+            Path(ruta_salida).parent / "plantilla_faltantes.json")
+    pdf, avisos = render_bloques_pdf(texto, **kwargs)
+    salida = Path(ruta_salida)
+    salida.parent.mkdir(parents=True, exist_ok=True)
+    salida.write_bytes(pdf)
     return salida, avisos

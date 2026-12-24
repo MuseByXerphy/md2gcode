@@ -6,23 +6,49 @@
 <style>
   body { font-family: sans-serif; margin: 0; display: flex; height: 100vh; }
   #canvas-wrap { flex: 1; overflow: auto; background: #eee; padding: 20px; }
-  #canvas { position: relative; background: #fff; border: 1px solid #999; }
+  #canvas { position: relative; background: #fff; border: 1px solid #999;
+            touch-action: none; }
+  #bg { position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+        object-fit: fill; pointer-events: none; z-index: 0; display: none; }
+  #area-util { position: absolute; border: 2px dashed #d94a4a; z-index: 1;
+               pointer-events: none; display: none; box-sizing: border-box; }
+  #area-util span { position: absolute; top: 2px; left: 4px; font-size: 11px;
+                    color: #d94a4a; background: rgba(255,255,255,.7); }
   .block { position: absolute; border: 1px solid #4a90d9; background: rgba(74,144,217,.08);
            padding: 2px; box-sizing: border-box; cursor: move; user-select: none;
-           font-size: 10px; overflow: hidden; transform-origin: 0 0; white-space: pre-wrap; }
+           font-size: 10px; overflow: visible; transform-origin: 0 0;
+           white-space: pre-wrap; z-index: 2; touch-action: none; }
+  .block .txt { overflow: hidden; height: 100%; pointer-events: none; }
   .block.sel { border: 2px solid #d94a4a; background: rgba(217,74,74,.08); }
+  .block.fuera { outline: 2px dashed #d94a4a; outline-offset: 3px; }
   .block.titulo { font-weight: bold; }
   .block.codigo { font-family: monospace; }
   .block.cita { font-style: italic; border-left: 3px solid #4a90d9; }
   .block.separador { border-top: 2px solid #4a90d9; background: none; }
+  .handle { position: absolute; background: #fff; border: 2px solid #d94a4a;
+            border-radius: 50%; box-sizing: border-box; z-index: 3;
+            transform: translate(-50%, -50%); touch-action: none; }
+  .handle[data-h="nw"], .handle[data-h="se"] { cursor: nwse-resize; }
+  .handle[data-h="ne"], .handle[data-h="sw"] { cursor: nesw-resize; }
+  .handle[data-h="n"], .handle[data-h="s"] { cursor: ns-resize; }
+  .handle[data-h="e"], .handle[data-h="w"] { cursor: ew-resize; }
   #panel { width: 360px; padding: 10px; background: #f5f5f5; overflow: auto; }
   #panel input, #panel textarea { width: 100%; box-sizing: border-box; margin-bottom: 4px; }
+  #panel input[type="checkbox"], #panel input[type="range"] { width: auto; }
   #panel label { font-size: 11px; display: block; margin-top: 4px; }
   #panel textarea { height: 110px; font-family: monospace; font-size: 11px; }
+  #panel .fila { display: flex; gap: 6px; }
+  #panel .fila label { flex: 1; }
+  #panel .nota { font-size: 11px; color: #555; }
+  #cal-info, #sel-mm { font-size: 11px; white-space: pre-wrap; margin-top: 4px; }
+  .aviso { color: #b03030; font-weight: bold; }
 </style>
 </head>
 <body>
-<div id="canvas-wrap"><div id="canvas"></div></div>
+<div id="canvas-wrap"><div id="canvas">
+  <img id="bg" alt="">
+  <div id="area-util"><span>área útil plotter 175×210 mm</span></div>
+</div></div>
 <div id="panel">
   <h3>Bloques</h3>
   <button onclick="addBlock('titulo')">+ Título</button>
@@ -31,9 +57,49 @@
   <button onclick="addBlock('codigo')">+ Código</button>
   <button onclick="addBlock('cita')">+ Cita</button>
   <button onclick="addBlock('separador')">+ Separador</button>
+  <p class="nota">Arrastra para mover. <b>Esquina</b>: achica/agranda todo el
+     elemento (caja y letra, vía escala). <b>Borde</b>: cambia solo el
+     ancho/alto de la caja. Mouse o dedo.</p>
+  <hr>
+  <h3>Hoja guía / calibración 1:1</h3>
+  <p class="nota">Carga el escaneo de la hoja y dibuja encima, como plantilla
+     transparente. La página representa el área física que abarca la imagen:
+     escribe su tamaño en mm, o los DPI (x/y) del escaneo. El origen es dónde
+     cae la esquina inferior izquierda de la hoja en coordenadas del plotter
+     (negativo si la hoja es más grande que el área útil; los valores de
+     abajo centran una carta). Al exportar, G-code/PDF caen en esos mismos
+     lugares; bloque fuera del área útil (marco rojo) es error, no recorte.
+     La imagen no se guarda en el JSON, solo la calibración.</p>
+  <label>Escaneo de la hoja (imagen)
+    <input type="file" id="bg-file" accept="image/*" onchange="cargarFondo()"></label>
+  <label><input type="checkbox" id="cal-activa" onchange="leerCalibracion()">
+    Calibración activa (mapeo 1:1; sin ella, ajuste uniforme al área)</label>
+  <div class="fila">
+    <label>Hoja ancho (mm) <input id="cal-hoja-ancho" type="number" step="0.1" value="215.9" onchange="leerCalibracion()"></label>
+    <label>Hoja alto (mm) <input id="cal-hoja-alto" type="number" step="0.1" value="279.4" onchange="leerCalibracion()"></label>
+  </div>
+  <div class="fila">
+    <label>DPI x <input id="cal-dpi-x" type="number" step="1" placeholder="300" onchange="leerCalibracion()"></label>
+    <label>DPI y <input id="cal-dpi-y" type="number" step="1" placeholder="300" onchange="leerCalibracion()"></label>
+  </div>
+  <p class="nota">Si hay tamaño en mm, manda sobre DPI. Borra los mm para
+     usar DPI × píxeles de la imagen.</p>
+  <div class="fila">
+    <label>Origen x (mm) <input id="cal-origen-x" type="number" step="0.1" value="-20.45" onchange="leerCalibracion()"></label>
+    <label>Origen y (mm) <input id="cal-origen-y" type="number" step="0.1" value="-34.7" onchange="leerCalibracion()"></label>
+  </div>
+  <div class="fila">
+    <label>Escala x <input id="cal-escala-x" type="number" step="0.001" value="1" onchange="leerCalibracion()"></label>
+    <label>Escala y <input id="cal-escala-y" type="number" step="0.001" value="1" onchange="leerCalibracion()"></label>
+  </div>
+  <label>Opacidad de la guía
+    <input id="cal-opacidad" type="range" min="0" max="1" step="0.05" value="0.45" oninput="leerCalibracion()"></label>
+  <button onclick="quitarFondo()">Quitar fondo</button>
+  <div id="cal-info"></div>
   <hr>
   <h3>Selección</h3>
   <div id="sel-panel">Selecciona un bloque</div>
+  <div id="sel-mm"></div>
   <hr>
   <h3>Semilla / regenerar</h3>
   <label>Semilla <input id="seed" type="number" value="0"></label>
@@ -42,9 +108,11 @@
   </label>
   <button onclick="regen()">Regenerar (perfil + jitter JS)</button>
   <hr>
-  <h3>JSON (contrato común con Python: {blocks, perfil})</h3>
+  <h3>JSON (contrato común con Python: {blocks, perfil, calibracion})</h3>
   <p>G-code: descarga el JSON y corre
-     <code>python -m md2gcode --blocks layout.json --output-dir gcode</code></p>
+     <code>python -m md2gcode --blocks layout.json --output-dir gcode</code><br>
+     PDF 1:1 (mismos lugares, imprimir al 100 %):
+     <code>python -m md2gcode --blocks layout.json --output-format pdf --output-dir gcode</code></p>
   <button onclick="exportJSON()">Exportar a textarea</button>
   <button onclick="downloadJSON()">Descargar JSON</button>
   <input type="file" id="file" onchange="importFile()">
@@ -52,13 +120,131 @@
   <button onclick="importText()">Importar texto</button>
 </div>
 <script>
-/* NOTA: el contrato real es el JSON {blocks, perfil} que produce
-   md2gcode/layout.py. Este JS duplica lógica mínima para editar/jitter
-   sin dependencias. Las posiciones pueden diferir ligeramente de Python. */
+/* NOTA: el contrato real es el JSON {blocks, perfil, calibracion} que
+   consume md2gcode/bloques.py. Este JS duplica la transformación
+   página->mm y el resize en funciones puras (entre PURE-BEGIN y
+   PURE-END, sin DOM) para poder probarlas fuera del navegador; las
+   fórmulas son las mismas que en Python. */
+
+/* PURE-BEGIN */
+var AREA_W = 175, AREA_H = 210; /* área útil portrait, mm */
+
+function hojaMm(cal) {
+  if (!cal || !cal.activa) return null;
+  function eje(mm, px, dpi) {
+    if (mm > 0) return mm;
+    if (px > 0 && dpi > 0) return px / dpi * 25.4;
+    return null;
+  }
+  var ancho = eje(cal.hoja_ancho_mm, cal.imagen_ancho_px, cal.dpi_x);
+  var alto = eje(cal.hoja_alto_mm, cal.imagen_alto_px, cal.dpi_y);
+  if (ancho === null || alto === null) return null;
+  return {ancho: ancho, alto: alto};
+}
+/* Página (origen sup. izq., Y abajo) -> mm (origen inf. izq., Y arriba):
+   mm = (ox + px*sx, oy + (pag_h - py)*sy). Sin calibración válida,
+   ajuste uniforme centrado, igual que bloques.py. */
+function transformacion(perfil, cal) {
+  var pagW = perfil.pagina.ancho, pagH = perfil.pagina.alto;
+  var hoja = hojaMm(cal);
+  if (!hoja) {
+    var s = Math.min(AREA_W / pagW, AREA_H / pagH);
+    return {sx: s, sy: s, ox: (AREA_W - pagW * s) / 2,
+            oy: (AREA_H - pagH * s) / 2, pag_w: pagW, pag_h: pagH,
+            calibrada: false};
+  }
+  return {sx: hoja.ancho * (cal.escala_x || 1) / pagW,
+          sy: hoja.alto * (cal.escala_y || 1) / pagH,
+          ox: cal.origen_x_mm || 0, oy: cal.origen_y_mm || 0,
+          pag_w: pagW, pag_h: pagH, calibrada: true};
+}
+function puntoMm(tr, px, py) {
+  return {x: tr.ox + px * tr.sx, y: tr.oy + (tr.pag_h - py) * tr.sy};
+}
+function esquinasMm(b, tr) {
+  var rad = (b.rotacion || 0) * Math.PI / 180;
+  var cos = Math.cos(rad), sin = Math.sin(rad), esc = b.escala || 1;
+  return [[0, 0], [b.ancho, 0], [0, b.alto], [b.ancho, b.alto]].map(
+    function (p) {
+      var dx = (p[0] * cos - p[1] * sin) * esc;
+      var dy = (p[0] * sin + p[1] * cos) * esc;
+      return puntoMm(tr, b.x + dx, b.y + dy);
+    });
+}
+/* Al cargar el escaneo, la página adopta la proporción de la imagen
+   (alto fijo, ancho según aspecto) y los bloques conservan su sitio
+   relativo: así sx == sy cuando el tamaño físico calza con la imagen
+   y la letra no se deforma. Devuelve el factor aplicado en x. */
+function ajustarPaginaAImagen(perfil, blocks, natW, natH) {
+  if (!(natW > 0 && natH > 0)) return 1;
+  var nuevoAncho = perfil.pagina.alto * natW / natH;
+  var factor = nuevoAncho / perfil.pagina.ancho;
+  if (Math.abs(factor - 1) < 0.001) return 1;
+  perfil.pagina.ancho = nuevoAncho;
+  if (perfil.margenes) {
+    perfil.margenes.izq *= factor;
+    perfil.margenes.der *= factor;
+  }
+  blocks.forEach(function (b) { b.x *= factor; b.ancho *= factor; });
+  return factor;
+}
+function bloqueFuera(b, tr) {
+  return esquinasMm(b, tr).some(function (p) {
+    return p.x < -0.01 || p.x > AREA_W + 0.01 ||
+           p.y < -0.01 || p.y > AREA_H + 0.01;
+  });
+}
+/* Resize desde la foto inicial b0 con delta (dx, dy) en unidades de
+   página del lienzo. Esquina: escala uniforme (caja y letra) con la
+   esquina opuesta fija. Borde: ancho/alto de la caja, con el borde
+   opuesto fijo; la rotación se respeta trabajando en el marco local. */
+function redimensionar(b0, handle, dx, dy) {
+  var esc0 = b0.escala || 1;
+  var rad = (b0.rotacion || 0) * Math.PI / 180;
+  var cos = Math.cos(rad), sin = Math.sin(rad);
+  function rotar(x, y) { return {x: x * cos - y * sin, y: x * sin + y * cos}; }
+  var esEsquina = handle.length === 2;
+  if (esEsquina) {
+    var sx0 = handle.indexOf('e') >= 0 ? 1 : -1;
+    var sy0 = handle.indexOf('s') >= 0 ? 1 : -1;
+    var diag = rotar(sx0 * b0.ancho * esc0, sy0 * b0.alto * esc0);
+    var denom = diag.x * diag.x + diag.y * diag.y;
+    var factor = denom > 0 ? 1 + (dx * diag.x + dy * diag.y) / denom : 1;
+    var esc = Math.max(0.1, Math.min(10, esc0 * factor));
+    /* Esquina opuesta fija: recolocar el origen del bloque. */
+    var opuesta = {x: sx0 > 0 ? 0 : b0.ancho, y: sy0 > 0 ? 0 : b0.alto};
+    var fija = rotar(opuesta.x * esc0, opuesta.y * esc0);
+    var nueva = rotar(opuesta.x * esc, opuesta.y * esc);
+    return {x: b0.x + fija.x - nueva.x, y: b0.y + fija.y - nueva.y,
+            ancho: b0.ancho, alto: b0.alto, escala: esc};
+  }
+  /* Delta al marco local sin escalar: rotar -rotacion y dividir escala. */
+  var dlx = (dx * cos + dy * sin) / esc0;
+  var dly = (-dx * sin + dy * cos) / esc0;
+  var ancho = b0.ancho, alto = b0.alto, ox = 0, oy = 0;
+  if (handle === 'e') ancho = b0.ancho + dlx;
+  if (handle === 'w') { ancho = b0.ancho - dlx; ox = dlx; }
+  if (handle === 's') alto = b0.alto + dly;
+  if (handle === 'n') { alto = b0.alto - dly; oy = dly; }
+  ancho = Math.max(20, ancho); alto = Math.max(10, alto);
+  if (handle === 'w') ox = b0.ancho - ancho;
+  if (handle === 'n') oy = b0.alto - alto;
+  var despl = rotar(ox * esc0, oy * esc0);
+  return {x: b0.x + despl.x, y: b0.y + despl.y,
+          ancho: ancho, alto: alto, escala: esc0};
+}
+/* PURE-END */
 
 var canvas = document.getElementById('canvas');
+var bg = document.getElementById('bg');
+var areaUtil = document.getElementById('area-util');
 var blocks = [];
 var selected = null;
+var calibracion = {activa: false, hoja_ancho_mm: 215.9, hoja_alto_mm: 279.4,
+                   dpi_x: null, dpi_y: null, imagen_ancho_px: null,
+                   imagen_alto_px: null, origen_x_mm: -20.45,
+                   origen_y_mm: -34.7, escala_x: 1, escala_y: 1,
+                   opacidad: 0.45};
 
 function profileDefault() {
   return {
@@ -108,55 +294,202 @@ function display(b) {
   }
   return b.contenido;
 }
+var HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 function render() {
   var pg = perfil.pagina;
+  var tr = transformacion(perfil, calibracion);
   canvas.style.width = pg.ancho + 'px';
   canvas.style.height = pg.alto + 'px';
-  canvas.innerHTML = '';
+  bg.style.opacity = calibracion.opacidad;
+  if (tr.calibrada) {
+    areaUtil.style.display = 'block';
+    areaUtil.style.left = ((0 - tr.ox) / tr.sx) + 'px';
+    areaUtil.style.top = (tr.pag_h - (AREA_H - tr.oy) / tr.sy) + 'px';
+    areaUtil.style.width = (AREA_W / tr.sx) + 'px';
+    areaUtil.style.height = (AREA_H / tr.sy) + 'px';
+  } else {
+    areaUtil.style.display = 'none';
+  }
+  canvas.querySelectorAll('.block').forEach(function (el) { el.remove(); });
   blocks.forEach(function (b) {
     var el = document.createElement('div');
-    el.className = 'block ' + b.tipo + (b.id === selected ? ' sel' : '');
+    el.className = 'block ' + b.tipo + (b.id === selected ? ' sel' : '') +
+                   (bloqueFuera(b, tr) ? ' fuera' : '');
     el.style.left = b.x + 'px'; el.style.top = b.y + 'px';
     el.style.width = b.ancho + 'px'; el.style.height = b.alto + 'px';
     el.style.transform = 'rotate(' + b.rotacion + 'deg) scale(' + b.escala + ')';
     if (b.estilo && b.estilo.tamano) el.style.fontSize = b.estilo.tamano + 'px';
     el.dataset.id = b.id;
-    el.textContent = display(b);
+    var txt = document.createElement('div');
+    txt.className = 'txt';
+    txt.textContent = display(b);
+    el.appendChild(txt);
+    if (b.id === selected) {
+      var tam = 14 / (b.escala || 1);
+      HANDLES.forEach(function (h) {
+        var hd = document.createElement('span');
+        hd.className = 'handle';
+        hd.dataset.h = h;
+        hd.style.width = tam + 'px'; hd.style.height = tam + 'px';
+        hd.style.left = (h.indexOf('w') >= 0 ? '0%' :
+                         h.indexOf('e') >= 0 ? '100%' : '50%');
+        hd.style.top = (h.indexOf('n') >= 0 ? '0%' :
+                        h.indexOf('s') >= 0 ? '100%' : '50%');
+        el.appendChild(hd);
+      });
+    }
     canvas.appendChild(el);
   });
+  actualizarInfoCalibracion(tr);
+  actualizarLecturaMm(tr);
+}
+function actualizarInfoCalibracion(tr) {
+  tr = tr || transformacion(perfil, calibracion);
+  var info = document.getElementById('cal-info');
+  var fuera = blocks.filter(function (b) { return bloqueFuera(b, tr); })
+                    .map(function (b) { return b.id; });
+  var lineas = [];
+  if (tr.calibrada) {
+    var hoja = hojaMm(calibracion);
+    lineas.push('Hoja física: ' + hoja.ancho.toFixed(1) + '×' +
+                hoja.alto.toFixed(1) + ' mm; ' + tr.sx.toFixed(4) + ' / ' +
+                tr.sy.toFixed(4) + ' mm por unidad (x/y).');
+    if (calibracion.imagen_ancho_px) {
+      lineas.push('Imagen: ' + calibracion.imagen_ancho_px + '×' +
+                  calibracion.imagen_alto_px + ' px.');
+    }
+  } else if (calibracion.activa) {
+    lineas.push('Calibración activa pero incompleta: falta tamaño mm ' +
+                'o DPI+imagen; se usa ajuste uniforme.');
+  } else {
+    lineas.push('Sin calibración: ajuste uniforme de la página al área.');
+  }
+  if (fuera.length) {
+    lineas.push('FUERA del área útil (error al generar): ' + fuera.join(', '));
+  }
+  info.innerHTML = esc(lineas.join('\n')).replace(
+    /FUERA[^\n]*/, '<span class="aviso">$&</span>');
+}
+function actualizarLecturaMm(tr) {
+  var el = document.getElementById('sel-mm');
+  var b = blocks.find(function (x) { return x.id === selected; });
+  if (!b) { el.textContent = ''; return; }
+  tr = tr || transformacion(perfil, calibracion);
+  var escB = b.escala || 1;
+  var esquina = puntoMm(tr, b.x, b.y);
+  el.textContent =
+    'En mm: caja ' + (b.ancho * escB * tr.sx).toFixed(1) + '×' +
+    (b.alto * escB * tr.sy).toFixed(1) + ' mm, esquina sup. izq. en (' +
+    esquina.x.toFixed(1) + ', ' + esquina.y.toFixed(1) + '), letra ≈' +
+    ((b.estilo && b.estilo.tamano || 26) * escB * tr.sy).toFixed(1) + ' mm' +
+    (bloqueFuera(b, tr) ? ' — FUERA del área útil' : '');
 }
 
-/* --- drag (mouse + touch) --- */
-var drag = null;
+/* --- fondo guía / calibración --- */
+function numONulo(id) {
+  var v = parseFloat(document.getElementById(id).value);
+  return isFinite(v) ? v : null;
+}
+function leerCalibracion() {
+  calibracion.activa = document.getElementById('cal-activa').checked;
+  calibracion.hoja_ancho_mm = numONulo('cal-hoja-ancho');
+  calibracion.hoja_alto_mm = numONulo('cal-hoja-alto');
+  calibracion.dpi_x = numONulo('cal-dpi-x');
+  calibracion.dpi_y = numONulo('cal-dpi-y');
+  calibracion.origen_x_mm = numONulo('cal-origen-x') || 0;
+  calibracion.origen_y_mm = numONulo('cal-origen-y') || 0;
+  calibracion.escala_x = numONulo('cal-escala-x') || 1;
+  calibracion.escala_y = numONulo('cal-escala-y') || 1;
+  calibracion.opacidad = parseFloat(
+    document.getElementById('cal-opacidad').value);
+  render();
+}
+function sincronizarCalibracion() {
+  function poner(id, v) {
+    document.getElementById(id).value = (v === null || v === undefined) ? '' : v;
+  }
+  document.getElementById('cal-activa').checked = !!calibracion.activa;
+  poner('cal-hoja-ancho', calibracion.hoja_ancho_mm);
+  poner('cal-hoja-alto', calibracion.hoja_alto_mm);
+  poner('cal-dpi-x', calibracion.dpi_x);
+  poner('cal-dpi-y', calibracion.dpi_y);
+  poner('cal-origen-x', calibracion.origen_x_mm);
+  poner('cal-origen-y', calibracion.origen_y_mm);
+  poner('cal-escala-x', calibracion.escala_x);
+  poner('cal-escala-y', calibracion.escala_y);
+  poner('cal-opacidad', calibracion.opacidad);
+}
+function cargarFondo() {
+  var f = document.getElementById('bg-file').files[0];
+  if (!f) return;
+  var url = URL.createObjectURL(f);
+  bg.onload = function () {
+    calibracion.imagen_ancho_px = bg.naturalWidth;
+    calibracion.imagen_alto_px = bg.naturalHeight;
+    ajustarPaginaAImagen(perfil, blocks, bg.naturalWidth, bg.naturalHeight);
+    calibracion.activa = true;
+    document.getElementById('cal-activa').checked = true;
+    render();
+  };
+  bg.src = url;
+  bg.style.display = 'block';
+}
+function quitarFondo() {
+  bg.removeAttribute('src');
+  bg.style.display = 'none';
+  calibracion.imagen_ancho_px = null;
+  calibracion.imagen_alto_px = null;
+  render();
+}
+
+/* --- mover y redimensionar (Pointer Events: mouse + touch) --- */
+var gesto = null;
 function getPoint(e) {
   var r = canvas.getBoundingClientRect();
-  var t = (e.touches && e.touches[0]) ? e.touches[0] : e;
-  return {x: t.clientX - r.left, y: t.clientY - r.top};
+  return {x: e.clientX - r.left, y: e.clientY - r.top};
 }
-function startDrag(e) {
+document.addEventListener('pointerdown', function (e) {
+  var hd = e.target.closest && e.target.closest('.handle');
   var el = e.target.closest && e.target.closest('.block');
-  if (!el) { selected = null; render(); updateSelPanel(); return; }
+  if (!el) {
+    if (e.target === canvas || e.target === bg || e.target === areaUtil) {
+      selected = null; render(); updateSelPanel();
+    }
+    return;
+  }
   selected = el.dataset.id;
   var b = blocks.find(function (x) { return x.id === selected; });
   var p = getPoint(e);
-  drag = {id: selected, ox: p.x - b.x, oy: p.y - b.y};
+  gesto = {id: selected, handle: hd ? hd.dataset.h : null,
+           px: p.x, py: p.y,
+           b0: {x: b.x, y: b.y, ancho: b.ancho, alto: b.alto,
+                rotacion: b.rotacion, escala: b.escala}};
   e.preventDefault();
   render(); updateSelPanel();
-}
-function onMove(e) {
-  if (!drag) return;
-  var b = blocks.find(function (x) { return x.id === drag.id; });
+});
+document.addEventListener('pointermove', function (e) {
+  if (!gesto) return;
+  var b = blocks.find(function (x) { return x.id === gesto.id; });
   if (!b) return;
   var p = getPoint(e);
-  b.x = p.x - drag.ox; b.y = p.y - drag.oy;
-  render(); e.preventDefault();
+  var dx = p.x - gesto.px, dy = p.y - gesto.py;
+  if (gesto.handle) {
+    var r = redimensionar(gesto.b0, gesto.handle, dx, dy);
+    b.x = r.x; b.y = r.y; b.ancho = r.ancho; b.alto = r.alto;
+    b.escala = r.escala;
+  } else {
+    b.x = gesto.b0.x + dx; b.y = gesto.b0.y + dy;
+  }
+  render();
+  e.preventDefault();
+});
+function finGesto() {
+  if (!gesto) return;
+  gesto = null;
+  updateSelPanel();
 }
-document.addEventListener('mousedown', startDrag);
-document.addEventListener('touchstart', startDrag, {passive: false});
-document.addEventListener('mousemove', onMove);
-document.addEventListener('touchmove', onMove, {passive: false});
-document.addEventListener('mouseup', function () { drag = null; });
-document.addEventListener('touchend', function () { drag = null; });
+document.addEventListener('pointerup', finGesto);
+document.addEventListener('pointercancel', finGesto);
 
 /* --- panel --- */
 function updateSelPanel() {
@@ -327,15 +660,16 @@ function regen() {
   selected = null; render(); updateSelPanel();
 }
 
-/* --- JSON: {blocks, perfil} --- */
+/* --- JSON: {blocks, perfil, calibracion} --- */
+function layoutJSON() {
+  return JSON.stringify(
+    {blocks: blocks, perfil: perfil, calibracion: calibracion}, null, 2);
+}
 function exportJSON() {
-  document.getElementById('jsonarea').value =
-    JSON.stringify({blocks: blocks, perfil: perfil}, null, 2);
+  document.getElementById('jsonarea').value = layoutJSON();
 }
 function downloadJSON() {
-  var blob = new Blob(
-    [JSON.stringify({blocks: blocks, perfil: perfil}, null, 2)],
-    {type: 'application/json'});
+  var blob = new Blob([layoutJSON()], {type: 'application/json'});
   var url = URL.createObjectURL(blob);
   var a = document.createElement('a');
   a.href = url; a.download = 'layout.json'; a.click();
@@ -354,6 +688,10 @@ function loadJSON(txt) {
     var d = JSON.parse(txt);
     blocks = d.blocks || [];
     if (d.perfil) perfil = d.perfil;
+    if (d.calibracion) {
+      calibracion = Object.assign({}, calibracion, d.calibracion);
+      sincronizarCalibracion();
+    }
     selected = null; render(); updateSelPanel();
   } catch (e) { alert('JSON invalido: ' + e.message); }
 }

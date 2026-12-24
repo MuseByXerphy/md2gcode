@@ -284,9 +284,22 @@ parámetros, generar PDF), Lienzo en vivo y Coordenadas.
   Esto da coordenadas nominales sobre la guía: la coincidencia física al
   imprimir sobre la hoja real depende de la calibración de registro
   escáner-impresora y de una prueba impresa al 100 %.
+- Bloques sobre hoja guía (`layout_editor/editor.html`): carga el escaneo
+  como plantilla transparente (opacidad ajustable), dibuja los bloques
+  encima y redimensiona tocando esquinas (escala todo el elemento, letra
+  incluida) o bordes (solo la caja), con mouse o dedo. La calibración
+  (tamaño de hoja en mm o DPI x/y, origen y escala fina) viaja en el JSON
+  exportado y el mapeo a mm es 1:1 contra la hoja: el G-code
+  (`--blocks layout.json`) y el PDF 1:1 (`--blocks layout.json
+  --output-format pdf`, imprimir al 100 %) caen en los mismos lugares
+  que se acomodaron sobre la guía, dentro del área útil 175×210 mm;
+  bloque fuera es error, no recorte. La imagen de fondo no se guarda en
+  el JSON. Detalle en `docs/editor-estructura.md`.
 
 ## Pendiente en esta rama
 - Paginación y colisiones de bloques (hoy una página; aviso si el texto supera su caja).
-- Validación física 1:1 del relleno de coordenadas con impresora y
-  escáner reales.
+- Validación física 1:1 del relleno de coordenadas y de la hoja guía
+  calibrada con impresora, escáner y plotter reales; revisión final de
+  Claude de la ronda de handles/hoja guía (se implementó sin navegador,
+  con revisión interna paralela; no se consultó a DeepSeek ni a Claude).
 - Al girar la hoja guía, los campos ya creados no giran con ella.

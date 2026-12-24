@@ -27,6 +27,9 @@ de Markdown — ver sección "Funciones nuevas" más abajo para detalles):
     --print-fields-example  Imprime un archivo de campos de ejemplo y sale
     --blocks ARCHIVO        JSON {blocks, perfil} del editor de estructura
                             (layout_editor/editor.html) -> .gcode de una página
+                            (con --output-format pdf: PDF 1:1 del área útil,
+                            mismos lugares; con calibracion en el JSON el
+                            mapeo es 1:1 contra la hoja guía escaneada)
 
 Variación humana del trazo (opcional, desactivada por defecto):
     --human-jitter          Activa una variación sutil tipo "escritura a mano"
@@ -223,9 +226,6 @@ def main():
     if args.blocks and (args.input or args.fields or args.fields_data):
         print("[!] --blocks es excluyente con la entrada .md y con --fields")
         sys.exit(1)
-    if args.blocks and args.output_format != "gcode":
-        print("[!] --blocks solo genera G-code (sin --output-format pdf)")
-        sys.exit(1)
     if args.merge_gap is None:
         args.merge_gap = 0.0 if args.blocks else config.DEFAULT_MERGE_GAP
 
@@ -238,7 +238,7 @@ def main():
         list_fonts()
         sys.exit(1)
 
-    if args.output_format == "pdf" and not _HAS_REPORTLAB:
+    if args.output_format == "pdf" and not args.blocks and not _HAS_REPORTLAB:
         print("[!] --output-format pdf requiere reportlab → pip install reportlab")
         sys.exit(1)
 
@@ -270,14 +270,16 @@ def main():
     if args.blocks:
         from pathlib import Path
 
-        from .bloques import generar_gcode_bloques
+        from .bloques import generar_gcode_bloques, generar_pdf_bloques
         src = Path(args.blocks)
         out_dir = Path(args.output_dir)
         if not out_dir.is_absolute():
             out_dir = src.parent / out_dir
         try:
-            salida, avisos = generar_gcode_bloques(
-                src, out_dir / f"{src.stem}.gcode",
+            generar = (generar_pdf_bloques if args.output_format == "pdf"
+                       else generar_gcode_bloques)
+            salida, avisos = generar(
+                src, out_dir / f"{src.stem}.{args.output_format}",
                 font_key=args.font, font_path=args.font_path,
                 orientation=args.orientation, merge_gap=args.merge_gap,
                 human_jitter=jitter_cfg,
