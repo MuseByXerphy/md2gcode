@@ -163,3 +163,52 @@ Sin escaneos reales en este cambio; material sintético dibujado por programa.
 - Pendiente: lo mismo que en H1-H7 (hojas par/impar, juicio de parecido,
   grosor, G-code, validación final de Claude). Aprobar ids a mano exige mirar
   el debug; la puerta sigue siendo solo para texto conocido.
+
+## Correcciones 2026-12-24: H8/H9/H11/H12 restantes (solo pruebas sintéticas)
+Sustituye lo dicho arriba en esos puntos (en particular, ya no entra al banco
+lo que pasa la puerta sin aprobación manual). Sin escaneos reales.
+- H8: construir sin `--aprobados`/`--aprobar` es solo diagnóstico: actualiza
+  `tabla.csv`, `cortes.csv`, `control.csv` (con `--control`), `debug_pN.jpg`
+  (con `--debug`) y `plantilla_aprobados.txt`, devuelve 0 con salida clara y
+  NO intercambia ni crea `banco.json`/`banco_svg/`; si había banco anterior
+  queda byte a byte intacto. En `tabla.csv` esos renglones llevan
+  `en_banco=0`, `pasa=0` y motivo `sin_aprobados_no_publicado` si pasaban la
+  puerta. Con aprobados solo entran esos ids (también en renglones de varias
+  palabras; la suelta solo con su id exacto) y cada variante publicada lleva
+  `aprobada=true`, `aprobacion="manual"`. Lista vacía (plantilla sin
+  descomentar) o sin coincidencias: error, diagnósticos actualizados y banco
+  anterior intacto.
+- H12: `plantilla_aprobados.txt` en la carpeta de salida, escrita atómicamente,
+  con los ids candidatos comentados agrupados por página/renglón/palabra y su
+  estado (pasa la puerta / revisión manual / excluido). Descomentar una línea
+  y pasar el archivo a `--aprobados` aprueba ese id (el parser ya aceptaba
+  comentarios). Al regenerarla se conservan descomentados los ids aprobados en
+  esa corrida y los ya marcados antes, para no perder la revisión; marcado no
+  significa publicado.
+- H9: la mediana `xh_hoja` sale solo de renglones utilizables: página alineada
+  (detectados = transcritos), transcritos, de 2+ palabras y que pasan la
+  puerta, descartando alturas atípicas fuera de un factor 1.5 de la mediana
+  (títulos). Sueltos, sin transcribir y páginas desalineadas no contaminan.
+  `xh_documento` es la mediana de las `xh_hoja` válidas. Hoja sin renglones
+  utilizables: no aparece en `escala.xh_hoja`, sus variantes publicadas usan
+  `xh_hoja = xh_documento` (`escala_hoja=1`, `xh_hoja_origen` lo indica; si
+  tampoco hay documento, escala 1) y queda aviso en `stats.avisos_escala` y
+  `escala.avisos`, además de en la plantilla y en stderr. También se avisa si
+  una hoja tiene menos de 3 renglones utilizables o si se descartaron alturas
+  atípicas. Límite: con 1-2 renglones utilizables la mediana sigue siendo
+  frágil (p. ej. un título y una prosa); el aviso lo señala.
+- H11: antes de publicar diagnósticos se borran los `debug_p*.jpg` de corridas
+  anteriores y `control.csv` si no se pasa `--control`; los debug nuevos se
+  guardan en memoria y se escriben atómicamente con el resto, así no quedan
+  páginas de la corrida anterior ni sin `--debug`. En el debug: verde =
+  publicado, naranja = candidato aprobable no publicado, rojo = excluido, con
+  el id junto a cada candidata.
+- Pruebas: `tests/test_manuscrito.py`, 37 sintéticas (antes 32): diagnóstico
+  sin banco con banco anterior intacto, lista vacía, plantilla ida y vuelta
+  por CLI y por API, limpieza de debug/control viejos, mediana solo de
+  utilizables con título/suelto/desalineada y hoja sin utilizables con
+  escala 1 y aviso. Muestra sintética generada por programa (barras, no letra
+  real) en `~/workspace/proactivity/humanizador-h8-h12-muestra.png`.
+- Pendiente: lo mismo de antes (hojas par/impar, juicio de parecido, grosor,
+  G-code, validación final de Claude antes de main). Aprobar ids exige mirar
+  el debug; la puerta sigue siendo solo para texto conocido.

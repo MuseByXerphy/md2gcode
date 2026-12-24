@@ -1,4 +1,4 @@
-"""Pruebas sinteticas de md2gcode/humanizer/manuscrito.py (H1-H11).
+"""Pruebas sinteticas de md2gcode/humanizer/manuscrito.py (H1-H12).
 
 Todo el material es sintetico: barras dibujadas por programa y bancos de
 variantes inventados. Ninguna letra ni escaneo real.
@@ -55,6 +55,29 @@ def imagen_sintetica():
 
 
 TRANS = {"1": ["hola mundo", "volumen", "titulo", "casa grande"]}
+
+
+def crear_pdf(ruta, imagenes):
+    doc = pymupdf.open()
+    for img in imagenes:
+        ok, png = cv2.imencode(".png", img)
+        assert ok
+        pagina = doc.new_page(width=img.shape[1] * 72 / 300, height=img.shape[0] * 72 / 300)
+        pagina.insert_image(pagina.rect, stream=png.tobytes())
+    doc.save(ruta)
+    doc.close()
+
+
+def hoja_barras(renglones, ancho=1500, alto=1000):
+    """Hoja sintetica de barras: renglones = [(y, [(x, ancho_palabra, alto), ...]), ...]."""
+    img = np.full((alto, ancho, 3), 255, np.uint8)
+    for y, palabras in renglones:
+        for x, w, h in palabras:
+            xx = x
+            while xx + 6 <= x + w:
+                img[y:y + h, xx:xx + 6] = 0
+                xx += 14
+    return img
 
 
 def args_construir(pdf, trans, out, **kw):
@@ -421,6 +444,12 @@ class TestEscalaRenglonHoja(unittest.TestCase):
         self.assertEqual(M.xh_efectiva(variante("a", xh_renglon=80, xh_hoja=80, xh_documento=40)), 40)
         self.assertEqual(M.xh_efectiva(variante("a", xh_normalizada=55, xh_renglon=80)), 55)
 
+    def test_mediana_robusta_descarta_titulo_atipico(self):
+        mediana, conservadas, descartados = M._mediana_robusta([40, 41, 39, 80])
+        self.assertEqual((mediana, conservadas, descartados), (40.0, [39.0, 40.0, 41.0], 1))
+        self.assertEqual(M._mediana_robusta([80]), (80.0, [80.0], 0))
+        self.assertEqual(M._mediana_robusta([]), (None, [], 0))
+
     def test_compositor_usa_xh_normalizada_no_la_de_la_palabra(self):
         # Misma x_height de palabra, distinto renglon: titulo se encoge.
         B = banco({"titulo": [variante("t", w=200, h=100, baseline=80, x_height=40, xh_normalizada=80)],
@@ -471,40 +500,37 @@ class TestExtremoAExtremo(unittest.TestCase):
             (out / "banco_svg" / "viejo_p9r9w9.svg").write_text("resto", encoding="utf-8")
             (out / "banco_svg" / "nota.txt").write_text("no tocar", encoding="utf-8")
             (out / ".tmp-abc.part").write_text("resto", encoding="utf-8")
+            (out / "debug_p99.jpg").write_text("pagina vieja", encoding="utf-8")
+            (out / "debug_p1.jpg").write_text("debug viejo", encoding="utf-8")
+            (out / "control.csv").write_text("control viejo", encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             rc = M.construir(args_construir(pdf, trans, out, **kw))
         self.assertEqual(rc, espera_rc)
         return out
 
     def test_construir_control_y_componer(self):
+        """H8/H11/H12: sin aprobados solo diagnostico+plantilla; con ids se publica."""
         with tempfile.TemporaryDirectory() as tmp:
-            out = self._construir(tmp)
-            with open(out / "tabla.csv", encoding="utf-8") as f:
-                tabla = list(csv.DictReader(f))
-            self.assertEqual([r["pasa"] for r in tabla], ["1", "0", "0", "1"])
+            out = self._construir(tmp)                       # sin --aprobados/--aprobar
+            tabla = self._tabla(out)
+            self.assertEqual([r["pasa"] for r in tabla], ["0", "0", "0", "0"])
+            self.assertEqual([r["en_banco"] for r in tabla], ["0", "0", "0", "0"])
             self.assertEqual([r["revision_manual"] for r in tabla], ["0", "1", "1", "0"])
+            self.assertEqual(tabla[0]["motivo"], "sin_aprobados_no_publicado")
+            self.assertEqual(tabla[3]["motivo"], "sin_aprobados_no_publicado")
             self.assertEqual(tabla[1]["confianza"], "")
             self.assertEqual(tabla[1]["motivo"], "una_palabra_revision_manual")
             # H10: la palabra suelta excluida trae su id estable para revisarla.
             self.assertRegex(tabla[1]["ids_candidatos"], r"^p1r2w1-[0-9a-f]{10}$")
             self.assertRegex(tabla[2]["ids_candidatos"], r"^p1r3w1-[0-9a-f]{10}$")
-            self.assertEqual([r["en_banco"] for r in tabla], ["2", "0", "0", "2"])
-            B = M.cargar_banco(out / "banco.json")
-            self.assertEqual(sorted(B["palabras"]), ["casa", "grande", "hola", "mundo"])
-            for variantes in B["palabras"].values():
-                for v in variantes:
-                    self.assertTrue(v["aprobada"])
-                    self.assertEqual(v["aprobacion"], "puerta")
-                    self.assertGreater(v["xh_renglon"], 0)          # H9
-                    self.assertGreater(v["xh_normalizada"], 0)
-                    self.assertIn(v["id"], tabla[0]["ids_candidatos"] + ";" + tabla[3]["ids_candidatos"])
-            self.assertFalse([n for n in os.listdir(out) if n.startswith(".tmp-banco")])
-            svgs = sorted(p.name for p in (out / "banco_svg").glob("*.svg"))
-            self.assertEqual(len(svgs), 4)
-            self.assertNotIn("viejo_p9r9w9.svg", svgs)               # resto limpiado
-            self.assertTrue((out / "banco_svg" / "nota.txt").exists())
-            self.assertFalse((out / ".tmp-abc.part").exists())       # temporal limpiado
-            self.assertTrue((out / "debug_p1.jpg").exists())
+            # H8: no se publico banco; el banco_svg/ sembrado queda intacto.
+            self.assertFalse((out / "banco.json").exists())
+            self.assertEqual((out / "banco_svg" / "viejo_p9r9w9.svg").read_text(encoding="utf-8"), "resto")
+            self.assertEqual((out / "banco_svg" / "nota.txt").read_text(encoding="utf-8"), "no tocar")
+            self.assertTrue((out / ".tmp-abc.part").exists())
+            # H11: debug de la corrida anterior borrado, debug/control nuevos.
+            self.assertFalse((out / "debug_p99.jpg").exists())
+            self.assertNotEqual((out / "debug_p1.jpg").read_bytes(), b"debug viejo")
             with open(out / "control.csv", encoding="utf-8") as f:
                 control = list(csv.DictReader(f))
             de_una = [r for r in control if r["palabras"] == "1"]
@@ -513,6 +539,41 @@ class TestExtremoAExtremo(unittest.TestCase):
             self.assertTrue(all(r["pasa"] == "0" for r in de_una), de_una)
             falso = [r for r in control if r["tipo"] == "otro_renglon" and r["texto"] == "titulo"]
             self.assertTrue(falso and all(r["pasa"] == "0" for r in falso))
+            # H12: plantilla con candidatos comentados por pagina/renglon/palabra.
+            plantilla = (out / "plantilla_aprobados.txt").read_text(encoding="utf-8")
+            self.assertIn("# p1 r1: \"hola mundo\" [pasa la puerta; candidato a aprobar]", plantilla)
+            self.assertIn("# p1 r2: \"volumen\" [revision manual", plantilla)
+            for fila in tabla:
+                for cid in fila["ids_candidatos"].split(";"):
+                    self.assertIn(f"# {cid}  #", plantilla)
+            self.assertEqual(M.cargar_aprobados(out / "plantilla_aprobados.txt"), set())
+            self.assertFalse([n for n in os.listdir(out) if n.startswith(".tmp-") and n.endswith(".part")
+                              and n != ".tmp-abc.part"])
+            # Publicar aprobando solo los ids que pasan la puerta (r1 y r4).
+            ids_puerta = [cid for fila in (tabla[0], tabla[3])
+                          for cid in fila["ids_candidatos"].split(";")]
+            self._reconstruir(tmp, out, aprobar=ids_puerta)
+            tabla = self._tabla(out)
+            self.assertEqual([r["pasa"] for r in tabla], ["1", "0", "0", "1"])
+            self.assertEqual([r["en_banco"] for r in tabla], ["2", "0", "0", "2"])
+            B = M.cargar_banco(out / "banco.json")
+            self.assertEqual(sorted(B["palabras"]), ["casa", "grande", "hola", "mundo"])
+            for variantes in B["palabras"].values():
+                for v in variantes:
+                    self.assertTrue(v["aprobada"])
+                    self.assertEqual(v["aprobacion"], "manual")   # solo ids aprobados (H8)
+                    self.assertGreater(v["xh_renglon"], 0)          # H9
+                    self.assertGreater(v["xh_normalizada"], 0)
+                    self.assertIn(v["id"], ids_puerta)
+            self.assertIn("avisos_escala", B["stats"])              # H9: aviso en stats
+            self.assertFalse([n for n in os.listdir(out) if n.startswith(".tmp-banco")])
+            svgs = sorted(p.name for p in (out / "banco_svg").glob("*.svg"))
+            self.assertEqual(len(svgs), 4)
+            self.assertNotIn("viejo_p9r9w9.svg", svgs)               # resto limpiado al publicar
+            self.assertTrue((out / "banco_svg" / "nota.txt").exists())
+            self.assertFalse((out / ".tmp-abc.part").exists())       # temporal limpiado al publicar
+            # La plantilla regenerada deja descomentados los ids publicados.
+            self.assertEqual(M.cargar_aprobados(out / "plantilla_aprobados.txt"), set(ids_puerta))
             frase = Path(tmp) / "frase.svg"
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 rc = M.componer(args_componer("hola mundo casa grande", out / "banco.json", frase))
@@ -522,27 +583,37 @@ class TestExtremoAExtremo(unittest.TestCase):
             self.assertTrue(all(p.get("data-escala") for p in ps))
 
     def test_cli_extremo_a_extremo(self):
+        """CLI: diagnostico sin banco -> descomentar plantilla -> publicar -> componer."""
         with tempfile.TemporaryDirectory() as tmp:
-            img = imagen_sintetica()
-            ok, png = cv2.imencode(".png", img)
-            self.assertTrue(ok)
             pdf = Path(tmp) / "hojas.pdf"
-            doc = pymupdf.open()
-            pagina = doc.new_page(width=1200 * 72 / 300, height=700 * 72 / 300)
-            pagina.insert_image(pagina.rect, stream=png.tobytes())
-            doc.save(pdf)
-            doc.close()
+            crear_pdf(pdf, [imagen_sintetica()])
             trans = Path(tmp) / "trans.json"
             trans.write_text(json.dumps(TRANS), encoding="utf-8")
             out = Path(tmp) / "salida"
-            r = subprocess.run([sys.executable, str(_RUTA), "construir", str(pdf),
-                                "--trans", str(trans), "--out", str(out), "--dpi", "300",
-                                "--pag-rejilla", "0", "--control",
-                                "--rescate-conf-min", "0.20"],
+            base = [sys.executable, str(_RUTA), "construir", str(pdf),
+                    "--trans", str(trans), "--out", str(out), "--dpi", "300",
+                    "--pag-rejilla", "0"]
+            r = subprocess.run(base + ["--control", "--debug", "--rescate-conf-min", "0.20"],
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("renglones que pasan=2/4", r.stdout)
+            self.assertIn("Modo diagnostico (sin --aprobados/--aprobar): no se publico banco.json", r.stdout)
+            self.assertIn("renglones que pasan la puerta=2/4", r.stdout)
             self.assertIn("otro_renglon", r.stdout)
+            self.assertFalse((out / "banco.json").exists())          # H8: sin aprobados no publica
+            self.assertFalse((out / "banco_svg").exists())
+            self.assertTrue((out / "debug_p1.jpg").exists())
+            # H12: descomentar todos los ids de la plantilla y pasarla a --aprobados.
+            plantilla = out / "plantilla_aprobados.txt"
+            lineas = [ln[2:] if re.match(r"# p\d+r\d+w\d+-", ln) else ln
+                      for ln in plantilla.read_text(encoding="utf-8").splitlines()]
+            plantilla.write_text("\n".join(lineas) + "\n", encoding="utf-8")
+            self.assertEqual(len(M.cargar_aprobados(plantilla)), 6)
+            r = subprocess.run(base + ["--aprobados", str(plantilla)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("palabras publicadas=6", r.stdout)
+            self.assertEqual(sorted(M.cargar_banco(out / "banco.json")["palabras"]),
+                             ["casa", "grande", "hola", "mundo", "titulo", "volumen"])
             frase = Path(tmp) / "frase.svg"
             r = subprocess.run([sys.executable, str(_RUTA), "componer", "hola mundo",
                                 "--banco", str(out / "banco.json"), "--out", str(frase),
@@ -555,9 +626,7 @@ class TestExtremoAExtremo(unittest.TestCase):
             id_volumen = tabla[1]["ids_candidatos"]
             aprobados = Path(tmp) / "aprobados.txt"
             aprobados.write_text(f"# revisado a ojo\n{id_volumen}\n", encoding="utf-8")
-            r = subprocess.run([sys.executable, str(_RUTA), "construir", str(pdf),
-                                "--trans", str(trans), "--out", str(out), "--dpi", "300",
-                                "--pag-rejilla", "0", "--aprobados", str(aprobados)],
+            r = subprocess.run(base + ["--aprobados", str(aprobados)],
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(sorted(M.cargar_banco(out / "banco.json")["palabras"]), ["volumen"])
@@ -569,10 +638,12 @@ class TestExtremoAExtremo(unittest.TestCase):
             self.assertEqual([p.get("data-id") for p in paths(frase)], [id_volumen])
 
     def test_aprobar_ids_estables_una_palabra_y_lista_estricta(self):
-        """H8/H10: sin lista no entra la suelta; con lista solo esos ids."""
+        """H8/H10: sin aprobados no se publica nada; con lista solo esos ids."""
         with tempfile.TemporaryDirectory() as tmp:
             out_a = self._construir(Path(tmp) / "a")
             out_b = self._construir(Path(tmp) / "b")
+            self.assertFalse((out_a / "banco.json").exists())   # diagnostico, no banco
+            self.assertFalse((out_b / "banco.json").exists())
             tabla_a, tabla_b = self._tabla(out_a), self._tabla(out_b)
             ids_a = [r["ids_candidatos"] for r in tabla_a]
             self.assertEqual(ids_a, [r["ids_candidatos"] for r in tabla_b])   # estables
@@ -607,26 +678,50 @@ class TestExtremoAExtremo(unittest.TestCase):
             self.assertEqual((out_a / "banco.json").read_bytes(), antes)
 
     def test_banco_vacio_no_reemplaza_el_bueno(self):
-        """H11: resultado vacio -> diagnosticos si, banco anterior intacto."""
+        """H8/H11: sin aprobados, lista vacia o sin coincidencias -> banco intacto."""
         with tempfile.TemporaryDirectory() as tmp:
-            out = self._construir(tmp)
+            out = self._construir(tmp)                       # diagnostico
+            ids = [cid for fila in self._tabla(out) for cid in fila["ids_candidatos"].split(";") if cid]
+            self._reconstruir(tmp, out, aprobar=ids)         # banco bueno publicado
             banco_antes = (out / "banco.json").read_bytes()
             svg_antes = {p.name: p.read_bytes() for p in (out / "banco_svg").iterdir()}
             self.assertTrue(svg_antes)
-            # Ningun id aprobado coincide: banco nuevo vacio.
+
+            def intacto():
+                self.assertEqual((out / "banco.json").read_bytes(), banco_antes)
+                self.assertEqual({p.name: p.read_bytes() for p in (out / "banco_svg").iterdir()}, svg_antes)
+                self.assertFalse([n for n in os.listdir(out) if n.startswith(".tmp-banco")])
+
+            # Sin aprobados otra vez: diagnostico rc=0, banco byte a byte igual
+            # y la plantilla conserva descomentados los ids ya marcados.
+            self._reconstruir(tmp, out)
+            intacto()
+            tabla = self._tabla(out)
+            self.assertEqual([r["en_banco"] for r in tabla], ["0", "0", "0", "0"])
+            self.assertEqual(tabla[0]["motivo"], "sin_aprobados_no_publicado")
+            self.assertEqual(M.cargar_aprobados(out / "plantilla_aprobados.txt"), set(ids))
+            # Lista vacia (plantilla sin descomentar pasada a --aprobados): rc=2.
+            vacio = Path(tmp) / "vacio.txt"
+            vacio.write_text("# ninguno descomentado\n", encoding="utf-8")
+            self._reconstruir(tmp, out, espera_rc=2, aprobados=str(vacio))
+            intacto()
+            # Ningun id aprobado coincide: banco nuevo vacio, rc=2.
             self._reconstruir(tmp, out, espera_rc=2, aprobar=["p9r9w9-0000000000"])
-            self.assertEqual((out / "banco.json").read_bytes(), banco_antes)
-            self.assertEqual({p.name: p.read_bytes() for p in (out / "banco_svg").iterdir()}, svg_antes)
-            self.assertFalse([n for n in os.listdir(out) if n.startswith(".tmp-banco")])
+            intacto()
             tabla = self._tabla(out)                       # diagnostico actualizado
             self.assertEqual([r["en_banco"] for r in tabla], ["0", "0", "0", "0"])
             self.assertEqual(tabla[0]["motivo"], "sin_ids_aprobados")
             self.assertTrue(tabla[1]["ids_candidatos"])    # id para revisar sigue ahi
-            # Sin banco anterior tampoco se crea uno vacio.
-            out2 = self._construir(Path(tmp) / "nuevo", espera_rc=2, sembrar_restos=False, aprobar=["p9r9w9-0000000000"])
+            self.assertTrue((out / "plantilla_aprobados.txt").exists())
+            # Sin banco anterior tampoco se crea uno vacio ni en diagnostico.
+            out2 = self._construir(Path(tmp) / "nuevo", sembrar_restos=False)
             self.assertFalse((out2 / "banco.json").exists())
             self.assertFalse((out2 / "banco_svg").exists())
             self.assertTrue((out2 / "tabla.csv").exists())
+            self.assertTrue((out2 / "plantilla_aprobados.txt").exists())
+            self._reconstruir(Path(tmp) / "nuevo", out2, espera_rc=2, aprobar=["p9r9w9-0000000000"])
+            self.assertFalse((out2 / "banco.json").exists())
+            self.assertFalse((out2 / "banco_svg").exists())
 
     def test_intercambio_fallido_restaura_el_banco_anterior(self):
         """H11: si el swap temporal falla, banco y banco_svg/ quedan como estaban."""
@@ -684,6 +779,9 @@ class TestExtremoAExtremo(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 rc = M.construir(args_construir(pdf, trans, out, debug=False, control=False))
             self.assertEqual(rc, 0)
+            self.assertFalse((out / "banco.json").exists())   # diagnostico sin aprobados
+            ids = [cid for fila in self._tabla(out) for cid in fila["ids_candidatos"].split(";") if cid]
+            self._reconstruir(tmp, out, aprobar=ids, debug=False, control=False)
             B = M.cargar_banco(out / "banco.json")
             self.assertAlmostEqual(B["escala"]["xh_hoja"]["2"] / B["escala"]["xh_hoja"]["1"], 2.0, delta=0.15)
             for tok in ("hola", "mundo", "casa", "grande"):
@@ -697,6 +795,122 @@ class TestExtremoAExtremo(unittest.TestCase):
             self.assertLess(max(B["stats"]["gaps"]), 90)
             self.assertTrue(B["stats"]["pitches"])
             self.assertLess(max(B["stats"]["pitches"]), 300)
+
+    def test_mediana_hoja_solo_renglones_utilizables(self):
+        """H9: titulo/suelto/desalineada/sin utilizables no contaminan xh_hoja."""
+        prosa = [(240, [(100, 138, 40), (278, 220, 40)]),          # hola mundo
+                 (360, [(100, 140, 40), (280, 200, 40)]),          # casa grande
+                 (480, [(100, 138, 40), (278, 140, 40)])]          # hola casa
+        p1 = hoja_barras([(60, [(100, 344, 80), (514, 456, 80)])]  # titulo grande (h=80)
+                         + prosa + [(600, [(100, 160, 40)])], alto=760)   # volumen suelto
+        p2 = hoja_barras([(80, [(100, 276, 80), (456, 440, 80)]),
+                          (320, [(100, 280, 80), (460, 400, 80)])], alto=560)  # desalineada
+        p3 = hoja_barras([(100, [(100, 240, 60)])], alto=320)      # solo una suelta
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "hojas.pdf"
+            crear_pdf(pdf, [p1, p2, p3])
+            trans = Path(tmp) / "trans.json"
+            trans.write_text(json.dumps(
+                {"1": ["titulo grande", "hola mundo", "casa grande", "hola casa", "volumen"],
+                 "2": ["hola mundo"], "3": ["volumen"]}), encoding="utf-8")
+            args = args_construir(pdf, trans, Path(tmp) / "salida")
+            ref, xh_hoja, xh_documento, info = M.escalas_documento(args, M.cargar_trans(trans))
+            self.assertEqual(set(xh_hoja), {1})                    # p2/p3 sin escala inventada
+            self.assertAlmostEqual(xh_hoja[1], 40, delta=3)        # prosa, no el titulo de 80
+            self.assertAlmostEqual(xh_documento, 40, delta=3)
+            self.assertEqual(info["hojas_sin_renglones_utilizables"], [2, 3])
+            self.assertEqual(info["renglones_utilizables"][1], 3)
+            self.assertEqual(info["renglones_descartados_altura"], {1: 1})
+            self.assertTrue(any(a.startswith("p2: sin renglones") for a in info["avisos"]))
+            self.assertTrue(any(a.startswith("p3: sin renglones") for a in info["avisos"]))
+            self.assertTrue(any("atipica" in a for a in info["avisos"]))
+            self.assertIsNotNone(ref)
+
+    def test_hoja_sin_utilizables_publica_con_escala_1_y_aviso(self):
+        """H9: suelta aprobada en hoja sin utilizables -> escala_hoja=1 + aviso en stats."""
+        p1 = hoja_barras([(80, [(100, 138, 40), (278, 220, 40)]),
+                          (220, [(100, 140, 40), (280, 200, 40)]),
+                          (360, [(100, 138, 40), (278, 140, 40)])], alto=520)
+        p2 = hoja_barras([(100, [(100, 240, 60)])], alto=320)      # volumen suelto, h=60
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "hojas.pdf"
+            crear_pdf(pdf, [p1, p2])
+            trans = Path(tmp) / "trans.json"
+            trans.write_text(json.dumps({"1": ["hola mundo", "casa grande", "hola casa"],
+                                         "2": ["volumen"]}), encoding="utf-8")
+            out = Path(tmp) / "salida"
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc = M.construir(args_construir(pdf, trans, out))
+            self.assertEqual(rc, 0)
+            self.assertIn("# Aviso de escala: p2:", (out / "plantilla_aprobados.txt").read_text(encoding="utf-8"))
+            ids = [cid for fila in self._tabla(out) for cid in fila["ids_candidatos"].split(";") if cid]
+            self._reconstruir(tmp, out, aprobar=ids)
+            B = M.cargar_banco(out / "banco.json")
+            self.assertEqual(B["escala"]["hojas_sin_renglones_utilizables"], [2])
+            self.assertNotIn("2", B["escala"]["xh_hoja"])
+            self.assertTrue(any(a.startswith("p2: sin renglones") for a in B["stats"]["avisos_escala"]))
+            v = B["palabras"]["volumen"][0]
+            self.assertEqual(v["escala_hoja"], 1.0)
+            self.assertEqual(v["xh_hoja"], v["xh_documento"])
+            self.assertEqual(v["xh_hoja_origen"], "documento_sin_renglones_utilizables")
+            self.assertAlmostEqual(v["xh_normalizada"], v["xh_renglon"], delta=0.01)
+
+    def test_limpieza_debug_y_control_viejos(self):
+        """H11: antes de publicar diagnosticos se borran debug_p*.jpg/control viejos."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._construir(tmp)                       # debug+control: p99 fuera, p1 nuevo
+            self.assertFalse((out / "debug_p99.jpg").exists())
+            self.assertTrue((out / "debug_p1.jpg").exists())
+            self.assertTrue((out / "control.csv").exists())
+            # Sin --debug ni --control no queda ninguna pagina ni control viejo.
+            (out / "debug_p99.jpg").write_text("vieja", encoding="utf-8")
+            (out / "debug_p2.jpg").write_text("vieja", encoding="utf-8")
+            (out / "control.csv").write_text("viejo", encoding="utf-8")
+            self._reconstruir(tmp, out, debug=False, control=False)
+            self.assertEqual(list(out.glob("debug_p*.jpg")), [])
+            self.assertFalse((out / "control.csv").exists())
+            self.assertTrue((out / "tabla.csv").exists())
+            self.assertTrue((out / "plantilla_aprobados.txt").exists())
+            self.assertFalse((out / "banco.json").exists())  # sigue sin publicar
+            # Con --debug y sin --control: solo la pagina actual, sin control.
+            (out / "debug_p99.jpg").write_text("vieja", encoding="utf-8")
+            (out / "control.csv").write_text("viejo", encoding="utf-8")
+            self._reconstruir(tmp, out, debug=True, control=False)
+            self.assertEqual([p.name for p in out.glob("debug_p*.jpg")], ["debug_p1.jpg"])
+            self.assertFalse((out / "control.csv").exists())
+            # La limpieza no toca otros archivos.
+            (out / "nota.txt").write_text("quedate", encoding="utf-8")
+            borrados = M._limpiar_diagnosticos_viejos(out, control=False)
+            self.assertEqual(borrados, ["debug_p1.jpg"])
+            self.assertTrue((out / "nota.txt").exists())
+            self.assertTrue((out / "plantilla_aprobados.txt").exists())
+
+    def test_plantilla_roundtrip_y_marcados_se_conservan(self):
+        """H12: descomentar en la plantilla aprueba; regenerarla conserva lo marcado."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._construir(tmp)                       # diagnostico
+            plantilla = out / "plantilla_aprobados.txt"
+            id_volumen = self._tabla(out)[1]["ids_candidatos"]
+            self.assertEqual(M.cargar_aprobados(plantilla), set())
+            lineas = [ln[2:] if ln.startswith(f"# {id_volumen}") else ln
+                      for ln in plantilla.read_text(encoding="utf-8").splitlines()]
+            plantilla.write_text("\n".join(lineas) + "\n", encoding="utf-8")
+            self.assertEqual(M.cargar_aprobados(plantilla), {id_volumen})
+            self._reconstruir(tmp, out, aprobados=str(plantilla))
+            self.assertEqual(sorted(M.cargar_banco(out / "banco.json")["palabras"]), ["volumen"])
+            # Regenerada: el publicado sigue descomentado, el resto comentado.
+            texto = plantilla.read_text(encoding="utf-8")
+            self.assertEqual(M.cargar_aprobados(plantilla), {id_volumen})
+            self.assertIn(f"{id_volumen}  # volumen - publicado en esta corrida", texto)
+            self.assertFalse([n for n in os.listdir(out) if n.startswith(".tmp-") and n.endswith(".part")])
+            # Diagnostico posterior: banco intacto y lo marcado se conserva.
+            banco_antes = (out / "banco.json").read_bytes()
+            self._reconstruir(tmp, out)
+            self.assertEqual((out / "banco.json").read_bytes(), banco_antes)
+            texto = plantilla.read_text(encoding="utf-8")
+            self.assertEqual(M.cargar_aprobados(plantilla), {id_volumen})
+            self.assertIn("marcado, no publicado en esta corrida", texto)
+
 
 if __name__ == "__main__":
     unittest.main()

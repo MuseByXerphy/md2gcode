@@ -270,19 +270,27 @@ MIT.
   revisar el debug de confianza baja. La puerta solo vale con texto conocido.
 - Título hoja 6 ya entra por rescate de margen (hoja 6: 10/16, control 13/18);
   trazo vectorizado fino. Validación final de Claude pendiente antes de main.
-- H1-H11 aplicados (2026-12-24, detalle en `docs/humanizador-experimental.md`):
+- H1-H12 aplicados (2026-12-24, detalle en `docs/humanizador-experimental.md`):
   renglón de una palabra excluido para revisión manual; cada candidato tiene
-  id estable en `tabla.csv`/debug y la palabra suelta solo entra aprobando ese
-  id (`--aprobados`/`--aprobar`; con lista, solo esos ids entran y se usan);
-  rescate de margen con confianza mínima 0.20 (`--rescate-conf-min`); palabra
-  sin contornos fuera y banco validado al cargar; compositor normalizado por
+  id estable en `tabla.csv`/debug/`plantilla_aprobados.txt`. Construir sin
+  `--aprobados`/`--aprobar` es solo diagnóstico: actualiza
+  tabla/cortes/control/debug/plantilla pero no publica ni intercambia
+  `banco.json`/`banco_svg/` (el banco anterior queda intacto). Para publicar
+  se revisa el debug, se descomentan los ids aprobados en
+  `plantilla_aprobados.txt` y se vuelve a construir con
+  `--aprobados salida/plantilla_aprobados.txt`: solo esos ids entran. Rescate
+  de margen con confianza mínima 0.20 (`--rescate-conf-min`); palabra sin
+  contornos fuera y banco validado al cargar; compositor normalizado por
   altura x de renglón corregida por escala de hoja y dpi (`--dpi-salida`,
-  `--altura-x`); banco preparado en temporal e intercambiado solo si no está
-  vacío, sin reemplazar un banco bueno; escrituras atómicas; SVG con
-  colores/números validados y atributos escapados; 32 pruebas sintéticas en
-  `tests/test_manuscrito.py`. El conteo en escaneos reales no se re-midió en
-  estos cambios y el de una palabra puede bajar el total por defecto hasta
-  aprobar su id a mano.
+  `--altura-x`), con la mediana de hoja solo de renglones transcritos,
+  alineados y utilizables (títulos atípicos, sueltos y páginas desalineadas
+  fuera; hoja sin utilizables usa escala 1 con aviso en `stats.avisos_escala`);
+  banco preparado en temporal e intercambiado solo si hay ids aprobados que
+  entren, sin reemplazar un banco bueno; diagnósticos viejos
+  (`debug_p*.jpg`, `control.csv` sin `--control`) borrados antes de publicar
+  los nuevos; escrituras atómicas; SVG con colores/números validados y
+  atributos escapados; 37 pruebas sintéticas en `tests/test_manuscrito.py`.
+  El conteo en escaneos reales no se re-midió en estos cambios.
 - Pendiente: hojas par/impar del usuario, su juicio de parecido, conectar el
   banco y el extractor de estructura al G-code, captura táctil para orden de
   trazos.
