@@ -267,8 +267,19 @@ MIT.
 - Banco de palabra completa (`md2gcode/humanizer/manuscrito.py`): llenarlo con
   las hojas par/impar de texto conocido; la puerta es débil si la transcripción
   no es exacta (control otro_renglon 79/216 tras el rescate de margen),
-  revisar el debug de confianza baja.
+  revisar el debug de confianza baja. La puerta solo vale con texto conocido.
 - Título hoja 6 ya entra por rescate de margen (hoja 6: 10/16, control 13/18);
   trazo vectorizado fino. Validación final de Claude pendiente antes de main.
-- Conectar el banco y el extractor de estructura al G-code.
-- Captura táctil para orden de trazos.
+- H1-H7 aplicados (2026-12-24, detalle en `docs/humanizador-experimental.md`):
+  renglón de una palabra excluido para revisión manual salvo
+  `--permitir-una-palabra` tras verlo en el debug; rescate de margen con
+  confianza mínima 0.20 (`--rescate-conf-min`); palabra sin contornos fuera y
+  banco validado al cargar; compositor normalizado por altura x y dpi
+  (`--dpi-salida`, `--altura-x`); escrituras atómicas y limpieza de
+  `banco_svg/`; SVG con colores/números validados y atributos escapados;
+  pruebas sintéticas en `tests/test_manuscrito.py`. El conteo en escaneos
+  reales no se re-midió en este cambio y el de una palabra puede bajar el
+  total por defecto hasta revisarlo a mano.
+- Pendiente: hojas par/impar del usuario, su juicio de parecido, conectar el
+  banco y el extractor de estructura al G-code, captura táctil para orden de
+  trazos.

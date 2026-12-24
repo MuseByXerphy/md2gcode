@@ -83,3 +83,45 @@ transcripción la base de hoja 6 es 8/16 (reportado 6/16) y otro_renglon
   del título rescatado. Trazo vectorizado todavía fino.
 - Pendiente: hojas par/impar con texto conocido, grosor del trazo,
   conectar el banco al G-code, validación final de Claude antes de main.
+
+## Correcciones 2026-12-24: H1-H7 (solo pruebas sintéticas)
+Sin tocar umbrales para subir el 10/16 y sin re-medir escaneos reales en este
+cambio; la puerta sigue siendo solo para texto conocido.
+- H1: un renglón de una palabra ya no pasa con confianza 1 (no hay cortes que
+  aporten evidencia y el ancho encaja por construcción). Queda excluido con
+  motivo `una_palabra_revision_manual`, columna `revision_manual` en
+  `tabla.csv` y confianza vacía; `--permitir-una-palabra` lo acepta solo tras
+  revisarlo a ojo en el debug (motivo `una_palabra_manual`). En el control
+  sintético, los textos falsos de una palabra aceptados son 0. Ojo: esto puede
+  bajar el conteo por defecto en hojas reales (p. ej. «volumen» era de una
+  palabra) hasta que se revise a mano; no es una regresión de la puerta.
+- H2: el rescate de margen exige además confianza >= 0.20
+  (`--rescate-conf-min`, ajustable; medirlo con `--control`). El título
+  rescatado tenía 0.28, así que ese criterio no lo excluye; las demás
+  condiciones del rescate (huecos >= 0.65H, rms <= 0.95, sin hueco ambiguo)
+  no se relajaron.
+- H3: `vectorizar` devuelve `None` si la palabra no produce contornos y el
+  renglón entero queda fuera (`palabra_sin_contornos`). El banco se valida al
+  cargarlo (`validar_banco`): dpi, variantes no vacías, contornos no vacíos,
+  números finitos, baseline/altura x dentro de la caja, ids únicos, tinta y
+  color válidos; un banco inválido no compone ni toca la salida anterior.
+- H4: el compositor normaliza cada variante a la altura x mediana del banco
+  llevada al dpi de salida (`--dpi-salida`, 300 por defecto; `--altura-x` lo
+  fija), con tope de escala relativo a la mediana (0.5-2.0). Gaps, pitches y
+  residuos también se llevan del dpi del banco al de salida. Ya no se mezclan
+  píxeles crudos de título y prosa ni el resultado depende del dpi de escaneo.
+- H5: todas las salidas (tabla, cortes, control, banco.json, banco_svg/,
+  debug, SVG compuesto) se escriben con temporal en el mismo directorio +
+  `os.replace`; si algo falla, el destino anterior queda intacto y el temporal
+  se borra. Al terminar, `banco_svg/` se limpia de SVG de construcciones
+  anteriores y de temporales `.tmp-*.part`.
+- H6: `tests/test_manuscrito.py`, 23 pruebas sintéticas (barras dibujadas por
+  programa y bancos inventados; ninguna letra real), incluido extremo a
+  extremo construir -> control -> componer y la CLI.
+- H7: colores validados (#rgb, #rrggbb o nombre), números validados como
+  finitos (texto/NaN/inf rechazados) y atributos SVG escapados (`data-id`,
+  `fill`, fondo).
+- Pendiente: hojas par/impar de texto conocido del usuario para llenar el banco,
+  su juicio de parecido sobre muestras generadas, grosor del trazo, conectar
+  el banco al G-code y validación final de Claude antes de main. El conteo
+  13/18 y 10/16 no se re-midió con escaneos reales en este cambio.
