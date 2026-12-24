@@ -212,3 +212,38 @@ lo que pasa la puerta sin aprobación manual). Sin escaneos reales.
 - Pendiente: lo mismo de antes (hojas par/impar, juicio de parecido, grosor,
   G-code, validación final de Claude antes de main). Aprobar ids exige mirar
   el debug; la puerta sigue siendo solo para texto conocido.
+
+## Correcciones 2026-12-24: publicación atómica completa (solo pruebas sintéticas)
+Sustituye lo dicho arriba sobre borrado previo de diagnósticos y orden de la
+plantilla. Sin escaneos reales.
+- Publicación en una sola transacción con backup y rollback
+  (`_publicar_transaccion`): banco (`banco_svg/` + `banco.json`, solo si hay
+  ids aprobados que entren y el banco valida), `tabla.csv`, `cortes.csv`,
+  `control.csv`, `debug_pN.jpg` y `plantilla_aprobados.txt` se preparan en un
+  temporal dentro de la salida y cada entrada anterior se respalda antes de
+  tocar ningún destino; se instalan en ese orden con `os.replace`. Si
+  cualquier paso falla, el rollback restaura en orden inverso todo lo tocado
+  desde el backup (por renombre o por copia) y no queda mezcla de corridas;
+  el temporal con los backups solo se borra tras el éxito o un rollback
+  completo, y si el rollback también falla se conserva y se avisa su ruta.
+- Los diagnósticos viejos (`debug_p*.jpg` que ya no salen, `control.csv` sin
+  `--control`) y los restos `.tmp-*.part` se borran dentro de la transacción,
+  con backup, nunca antes: un fallo no deja la salida sin los diagnósticos
+  anteriores. Sin `banco_svg/` anterior, un intercambio fallido no deja el
+  nuevo huérfano; los archivos no `.svg` de `banco_svg/` se conservan.
+- La plantilla se genera y publica al final, ya intercambiado el banco, así
+  «publicado en esta corrida» solo aparece si el banco entró de verdad; si su
+  generación o instalación falla, el rollback deshace también el banco. Sin
+  intercambio (diagnóstico, lista vacía o sin coincidencias) la plantilla no
+  anuncia publicados.
+- Debug completo o nada: si una página no se puede codificar, se aborta sin
+  publicar un debug parcial y sin tocar banco, diagnósticos ni plantilla.
+- Pruebas: `tests/test_manuscrito.py`, 43 sintéticas (antes 37): fallo a mitad
+  instalando `banco_svg/`/`banco.json`/`tabla.csv`/`control.csv`/`debug_p1.jpg`/
+  plantilla, al borrar diagnósticos viejos y al generar la plantilla, todo con
+  foto byte a byte del conjunto anterior; debug parcial de una y dos páginas;
+  rollback tras el intercambio y backup conservado si el rollback falla.
+  Muestra sintética generada por programa (barras, no letra real) en
+  `~/workspace/proactivity/humanizador-publicacion-atomica-muestra.png`.
+- Pendiente: lo mismo de antes (hojas par/impar, juicio de parecido, grosor,
+  G-code, validación final de Claude antes de main).

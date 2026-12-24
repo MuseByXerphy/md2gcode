@@ -14,6 +14,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -475,6 +476,12 @@ class TestExtremoAExtremo(unittest.TestCase):
         with open(Path(out) / "tabla.csv", encoding="utf-8") as f:
             return list(csv.DictReader(f))
 
+    def _foto(self, out):
+        """Foto byte a byte de toda la salida (para probar rollback completo)."""
+        out = Path(out)
+        return {str(p.relative_to(out)): p.read_bytes()
+                for p in sorted(out.rglob("*")) if p.is_file()}
+
     def _reconstruir(self, tmp, out, espera_rc=0, **kw):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             rc = M.construir(args_construir(Path(tmp) / "hojas.pdf", Path(tmp) / "trans.json", out, **kw))
@@ -744,6 +751,222 @@ class TestExtremoAExtremo(unittest.TestCase):
             self.assertEqual((out / "banco.json").read_text(encoding="utf-8"), '{"anterior": true}')
             self.assertEqual([p.name for p in (out / "banco_svg").iterdir()], ["viejo.svg"])
             self.assertFalse([n for n in os.listdir(out) if n.startswith(".tmp-banco")])
+            self.assertFalse([n for n in os.listdir(out) if n.startswith(".tmp-publicacion")])
+
+    def test_intercambio_fallido_sin_banco_svg_anterior_no_deja_huerfano(self):
+        """H11: sin banco_svg/ anterior, un fallo no deja el nuevo huerfano."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "salida"
+            out.mkdir(parents=True)
+            (out / "banco.json").write_text('{"anterior": true}', encoding="utf-8")
+            nuevo = banco({"hola": [variante("nuevo", aprobada=True, aprobacion="manual")]})
+            real_replace = os.replace
+
+            def falla_en_banco(src, dst):
+                if str(dst).endswith("banco.json"):
+                    raise OSError("boom")
+                return real_replace(src, dst)
+
+            with mock.patch.object(M.os, "replace", side_effect=falla_en_banco):
+                with self.assertRaises(OSError):
+                    M._intercambiar_banco(out, nuevo, [("hola_nuevo.svg", M.svg_palabra(nuevo["palabras"]["hola"][0]))])
+            self.assertEqual((out / "banco.json").read_text(encoding="utf-8"), '{"anterior": true}')
+            self.assertFalse((out / "banco_svg").exists())
+            self.assertEqual(os.listdir(out), ["banco.json"])
+
+    def test_fallo_tras_intercambiar_restaura_desde_backup(self):
+        """H11: fallar borrando un resto .tmp-*.part ya con el banco nuevo en
+        su sitio restaura banco, banco_svg/ y el resto desde el backup."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "salida"
+            (out / "banco_svg").mkdir(parents=True)
+            (out / "banco.json").write_text('{"anterior": true}', encoding="utf-8")
+            (out / "banco_svg" / "viejo.svg").write_text("viejo", encoding="utf-8")
+            (out / "banco_svg" / "nota.txt").write_text("no tocar", encoding="utf-8")
+            (out / "banco_svg" / "sub").mkdir()
+            (out / "banco_svg" / "sub" / "keep.txt").write_text("quedate", encoding="utf-8")
+            (out / ".tmp-resto.part").write_text("resto", encoding="utf-8")
+            antes = self._foto(out)
+            nuevo = banco({"hola": [variante("nuevo", aprobada=True, aprobacion="manual")]})
+            real_unlink = os.unlink
+
+            def falla_en_resto(ruta, *a, **kw):
+                if Path(ruta).parent == out and str(ruta).endswith(".part"):
+                    raise OSError("boom")
+                return real_unlink(ruta, *a, **kw)
+
+            with mock.patch.object(M.os, "unlink", side_effect=falla_en_resto):
+                with self.assertRaises(OSError):
+                    M._intercambiar_banco(out, nuevo, [("hola_nuevo.svg", M.svg_palabra(nuevo["palabras"]["hola"][0]))])
+            self.assertEqual(self._foto(out), antes)
+            # Y sin el fallo, el resto se borra y el banco nuevo entra.
+            self.assertTrue(M._intercambiar_banco(
+                out, nuevo, [("hola_nuevo.svg", M.svg_palabra(nuevo["palabras"]["hola"][0]))]))
+            self.assertFalse((out / ".tmp-resto.part").exists())
+            self.assertEqual(sorted(M.cargar_banco(out / "banco.json")["palabras"]), ["hola"])
+            self.assertFalse((out / "banco_svg" / "viejo.svg").exists())
+            self.assertEqual((out / "banco_svg" / "nota.txt").read_text(encoding="utf-8"), "no tocar")
+            self.assertEqual((out / "banco_svg" / "sub" / "keep.txt").read_text(encoding="utf-8"),
+                             "quedate")
+
+    def test_rollback_fallido_conserva_el_backup(self):
+        """H11: si ni el rollback puede restaurar, el backup no se destruye."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "salida"
+            (out / "banco_svg").mkdir(parents=True)
+            (out / "banco.json").write_text('{"anterior": true}', encoding="utf-8")
+            (out / "banco_svg" / "viejo.svg").write_text("viejo", encoding="utf-8")
+            nuevo = banco({"hola": [variante("nuevo", aprobada=True, aprobacion="manual")]})
+            real_replace, real_copy2 = os.replace, shutil.copy2
+
+            def falla_replace(src, dst):
+                if str(dst).endswith("banco.json"):
+                    raise OSError("boom replace")
+                return real_replace(src, dst)
+
+            def falla_copy2(src, dst, *a, **kw):
+                if str(dst).endswith("banco.json"):
+                    raise OSError("boom copy")
+                return real_copy2(src, dst, *a, **kw)
+
+            with mock.patch.object(M.os, "replace", side_effect=falla_replace), \
+                    mock.patch.object(M.shutil, "copy2", side_effect=falla_copy2):
+                with self.assertRaises(RuntimeError) as cm:
+                    M._intercambiar_banco(out, nuevo, [("hola_nuevo.svg", M.svg_palabra(nuevo["palabras"]["hola"][0]))])
+            m = re.search(r"backup conservado en (\S+)", str(cm.exception))
+            self.assertIsNotNone(m, str(cm.exception))
+            staging = Path(m.group(1))
+            try:
+                respaldos = [p.read_bytes() for p in staging.rglob("*") if p.is_file()]
+                self.assertIn(b'{"anterior": true}', respaldos)
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
+
+    def _publicado(self, tmp):
+        """Salida sintetica ya publicada (banco+diagnosticos+plantilla)."""
+        out = self._construir(tmp)                           # diagnostico
+        ids = [cid for fila in self._tabla(out)
+               for cid in fila["ids_candidatos"].split(";") if cid]
+        self._reconstruir(tmp, out, aprobar=ids)             # publica todo
+        return out, ids
+
+    def test_fallo_a_mitad_no_mezcla_corridas(self):
+        """H11: fallar instalando banco/tabla/debug/plantilla restaura todo el
+        conjunto anterior (banco, diagnosticos viejos y plantilla), sin borrar
+        debug/control viejos antes del exito."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out, ids = self._publicado(tmp)
+            (out / "debug_p99.jpg").write_text("pagina vieja", encoding="utf-8")
+            antes = self._foto(out)
+            real_replace = os.replace
+            for destino in ("banco_svg", "banco.json", "tabla.csv", "debug_p1.jpg",
+                            "plantilla_aprobados.txt"):
+                with self.subTest(destino=destino):
+                    def falla(src, dst, destino=destino):
+                        if str(dst).endswith(destino):
+                            raise OSError("boom")
+                        return real_replace(src, dst)
+                    # Sin --control: el exito borraria control.csv y debug_p99;
+                    # el fallo debe conservarlos byte a byte.
+                    with mock.patch.object(M.os, "replace", side_effect=falla):
+                        self._reconstruir(tmp, out, espera_rc=2, aprobar=ids[:2],
+                                          debug=True, control=False)
+                    self.assertEqual(self._foto(out), antes)
+                    self.assertFalse([n for n in os.listdir(out)
+                                      if n.startswith(".tmp-publicacion")])
+            # Fallar instalando control.csv o borrando un diagnostico viejo
+            # tambien restaura el conjunto entero.
+            def falla_control(src, dst):
+                if str(dst).endswith("control.csv"):
+                    raise OSError("boom")
+                return real_replace(src, dst)
+            with mock.patch.object(M.os, "replace", side_effect=falla_control):
+                self._reconstruir(tmp, out, espera_rc=2, aprobar=ids[:2],
+                                  debug=True, control=True)
+            self.assertEqual(self._foto(out), antes)
+            real_unlink = os.unlink
+
+            def falla_borrado(ruta, *a, **kw):
+                if Path(ruta).parent == out and Path(ruta).name == "debug_p99.jpg":
+                    raise OSError("boom")
+                return real_unlink(ruta, *a, **kw)
+            with mock.patch.object(M.os, "unlink", side_effect=falla_borrado):
+                self._reconstruir(tmp, out, espera_rc=2, aprobar=ids[:2],
+                                  debug=True, control=False)
+            self.assertEqual(self._foto(out), antes)
+            # Sin fallo: entra el subconjunto, y solo entonces se borran los
+            # diagnosticos viejos (control.csv y debug_p99.jpg).
+            self._reconstruir(tmp, out, aprobar=ids[:2], debug=True, control=False)
+            self.assertEqual(sorted(M.cargar_banco(out / "banco.json")["palabras"]),
+                             ["hola", "mundo"])
+            self.assertFalse((out / "control.csv").exists())
+            self.assertFalse((out / "debug_p99.jpg").exists())
+            self.assertTrue((out / "debug_p1.jpg").exists())
+
+    def test_plantilla_se_genera_tras_el_intercambio(self):
+        """H11/H12: al generar la plantilla el banco nuevo ya esta instalado y
+        la plantilla anterior sigue en su sitio; si el intercambio falla, la
+        plantilla no anuncia publicados que no entraron."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out, ids = self._publicado(tmp)
+            plantilla_antes = (out / "plantilla_aprobados.txt").read_text(encoding="utf-8")
+            visto = {}
+            real_texto = M._texto_plantilla
+
+            def espia(filas, marcados, publicados, avisos):
+                visto["palabras"] = sorted(M.cargar_banco(out / "banco.json")["palabras"])
+                visto["plantilla"] = (out / "plantilla_aprobados.txt").read_text(encoding="utf-8")
+                visto["publicados"] = set(publicados)
+                return real_texto(filas, marcados, publicados, avisos)
+
+            with mock.patch.object(M, "_texto_plantilla", side_effect=espia):
+                self._reconstruir(tmp, out, aprobar=ids[:2])
+            self.assertEqual(visto["palabras"], ["hola", "mundo"])   # banco ya intercambiado
+            self.assertEqual(visto["plantilla"], plantilla_antes)   # plantilla aun la anterior
+            self.assertEqual(visto["publicados"], set(ids[:2]))
+            self.assertIn("publicado en esta corrida",
+                          (out / "plantilla_aprobados.txt").read_text(encoding="utf-8"))
+            # Si generar la plantilla falla ya intercambiado el banco, el
+            # rollback restaura banco, diagnosticos y plantilla anteriores.
+            antes = self._foto(out)
+            with mock.patch.object(M, "_texto_plantilla", side_effect=RuntimeError("boom")):
+                self._reconstruir(tmp, out, espera_rc=2, aprobar=ids)
+            self.assertEqual(self._foto(out), antes)
+
+    def test_debug_parcial_no_publica_nada(self):
+        """H11: si una pagina de debug no se codifica, no hay debug parcial ni
+        se toca banco/diagnosticos/plantilla anteriores."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out, ids = self._publicado(tmp)
+            antes = self._foto(out)
+            with mock.patch.object(M.cv2, "imencode", return_value=(False, None)):
+                self._reconstruir(tmp, out, espera_rc=2, aprobar=ids[:2], debug=True)
+            self.assertEqual(self._foto(out), antes)
+            with mock.patch.object(M.cv2, "imencode", side_effect=cv2.error("boom")):
+                self._reconstruir(tmp, out, espera_rc=2, aprobar=ids[:2], debug=True)
+            self.assertEqual(self._foto(out), antes)
+            # Dos paginas y la segunda no codifica: tampoco queda la primera.
+            pdf2 = Path(tmp) / "dos.pdf"
+            crear_pdf(pdf2, [imagen_sintetica(), imagen_sintetica()])
+            trans2 = Path(tmp) / "trans2.json"
+            trans2.write_text(json.dumps({"1": TRANS["1"], "2": TRANS["1"]}), encoding="utf-8")
+            out2 = Path(tmp) / "salida2"
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(M.construir(args_construir(pdf2, trans2, out2)), 0)
+            self.assertTrue((out2 / "debug_p1.jpg").exists())
+            self.assertTrue((out2 / "debug_p2.jpg").exists())
+            antes2 = self._foto(out2)
+            real_imencode = cv2.imencode
+            llamadas = []
+
+            def segunda_falla(*a, **kw):
+                llamadas.append(1)
+                return real_imencode(*a, **kw) if len(llamadas) == 1 else (False, None)
+            with mock.patch.object(M.cv2, "imencode", side_effect=segunda_falla), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(M.construir(args_construir(pdf2, trans2, out2)), 2)
+            self.assertEqual(self._foto(out2), antes2)
 
     def test_hoja_con_zoom_se_normaliza_por_hoja(self):
         """H9 extremo a extremo: hoja 2 al doble, misma escala normalizada."""
@@ -856,7 +1079,7 @@ class TestExtremoAExtremo(unittest.TestCase):
             self.assertAlmostEqual(v["xh_normalizada"], v["xh_renglon"], delta=0.01)
 
     def test_limpieza_debug_y_control_viejos(self):
-        """H11: antes de publicar diagnosticos se borran debug_p*.jpg/control viejos."""
+        """H11: debug_p*.jpg/control viejos se borran solo al publicar con exito."""
         with tempfile.TemporaryDirectory() as tmp:
             out = self._construir(tmp)                       # debug+control: p99 fuera, p1 nuevo
             self.assertFalse((out / "debug_p99.jpg").exists())
@@ -878,10 +1101,14 @@ class TestExtremoAExtremo(unittest.TestCase):
             self._reconstruir(tmp, out, debug=True, control=False)
             self.assertEqual([p.name for p in out.glob("debug_p*.jpg")], ["debug_p1.jpg"])
             self.assertFalse((out / "control.csv").exists())
-            # La limpieza no toca otros archivos.
+            # Listar los viejos no borra nada: el borrado va dentro de la
+            # transaccion, con backup, y solo se consuma si publica bien.
             (out / "nota.txt").write_text("quedate", encoding="utf-8")
-            borrados = M._limpiar_diagnosticos_viejos(out, control=False)
-            self.assertEqual(borrados, ["debug_p1.jpg"])
+            viejos = M._diagnosticos_viejos(out, control=False)
+            self.assertEqual(viejos, ["debug_p1.jpg"])
+            self.assertTrue((out / "debug_p1.jpg").exists())
+            self.assertEqual(M._diagnosticos_viejos(out, control=True,
+                                                    debug_nuevos={"debug_p1.jpg"}), [])
             self.assertTrue((out / "nota.txt").exists())
             self.assertTrue((out / "plantilla_aprobados.txt").exists())
 

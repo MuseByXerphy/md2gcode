@@ -41,11 +41,17 @@ xh_documento es la mediana de las xh_hoja validas. Una hoja sin renglones utiliz
 escala: usa xh_documento (escala_hoja=1, o escala 1 si tampoco hay documento) con aviso en
 stats.avisos_escala. El objetivo es la mediana del banco llevada al dpi de salida (--dpi-salida,
 300 por defecto; --altura-x lo fija a mano), para no mezclar tamanos en pixeles crudos de titulos
-y prosa ni depender del dpi de escaneo. El banco se valida al cargarlo, se prepara en un
-directorio temporal y solo se intercambia si hay ids aprobados que entren: una construccion sin
-aprobados o vacia actualiza los diagnosticos pero no reemplaza un banco bueno ni su banco_svg/.
-Antes de publicar diagnosticos se borran los debug_p*.jpg de corridas anteriores (y control.csv
-si no se pasa --control). Las demas salidas se escriben de forma atomica (temporal + os.replace).
+y prosa ni depender del dpi de escaneo. El banco se valida al cargarlo. La publicacion de una construccion es una sola
+transaccion (temporal + backup + os.replace, con rollback): banco.json/banco_svg/ si hay ids
+aprobados que entren, tabla/cortes/control/debug y plantilla_aprobados.txt se preparan y respaldan
+antes de tocar la salida y se instalan en ese orden, la plantilla al final y generada despues del
+intercambio del banco, para que nunca diga "publicado" de un banco que no entro. Los debug_p*.jpg
+viejos y control.csv (sin --control) solo se borran dentro de esa transaccion, nunca antes: si
+algo falla a mitad (incluido un debug que no se puede codificar completo, sin debug parcial), el
+rollback restaura banco, diagnosticos y plantilla anteriores y no queda mezcla de corridas; si ni
+el rollback puede restaurar, el backup se conserva en el temporal y se avisa su ruta. Una
+construccion sin aprobados o vacia actualiza los diagnosticos pero no reemplaza un banco bueno ni
+su banco_svg/.
 """
 import argparse, csv, hashlib, html, io, json, math, os, random, re, shutil, sys, tempfile, unicodedata
 from contextlib import contextmanager
@@ -118,6 +124,181 @@ def escribir_atomico(ruta, datos):
         f.write(datos)
 
 
+def _nombre_salida(nombre):
+    """Nombre de una entrada de la transaccion: solo basename, sin rutas."""
+    if not isinstance(nombre, str) or not nombre or nombre in (".", "..") \
+            or os.path.basename(nombre) != nombre:
+        raise ValueError(f"nombre de salida invalido: {nombre!r}")
+    return nombre
+
+
+def _escribir_preparado(ruta, datos):
+    if isinstance(datos, str):
+        datos = datos.encode("utf-8")
+    if not isinstance(datos, (bytes, bytearray)):
+        raise ValueError(f"contenido de salida no es str/bytes: {type(datos).__name__}")
+    with open(ruta, "wb") as f:
+        f.write(datos)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _quitar_entrada(ruta):
+    if os.path.islink(ruta) or os.path.isfile(ruta):
+        os.unlink(ruta)
+    elif os.path.isdir(ruta):
+        shutil.rmtree(ruta)
+    elif os.path.lexists(ruta):
+        os.unlink(ruta)
+
+
+def _restaurar_entrada(estado):
+    """Restaura una entrada tocada desde su backup (rollback).
+
+    Primero por renombre; si el renombre falla (p. ej. el mismo fallo que
+    rompio el intercambio), por copia: el backup no se borra hasta que la
+    restauracion termina, asi un rollback fallido no destruye la unica copia
+    del estado anterior."""
+    dst, backup, tipo = estado["dst"], estado["backup"], estado["tipo_anterior"]
+    if tipo == "ninguno":
+        _quitar_entrada(dst)
+    elif tipo == "enlace":
+        _quitar_entrada(dst)
+        os.symlink(estado["enlace"], dst)
+    elif tipo == "directorio":
+        _quitar_entrada(dst)
+        try:
+            os.replace(backup, dst)
+        except OSError:
+            shutil.copytree(backup, dst)
+    else:                                                 # archivo
+        try:
+            os.replace(backup, dst)
+        except OSError:
+            shutil.copy2(backup, dst)
+
+
+def _publicar_transaccion(out, entradas):
+    """Publica un conjunto de entradas de `out` como una sola transaccion.
+
+    `entradas` es una lista ordenada de (nombre, datos) o
+    (nombre, datos, opciones):
+    - datos str/bytes: archivo nuevo; callable sin argumentos: archivo cuyo
+      contenido se genera en su turno de instalacion (la plantilla, despues
+      del intercambio del banco), no antes;
+    - datos dict {archivo: contenido}: directorio nuevo (banco_svg/); con
+      opciones={"preservar_no_svg": True} se copian dentro los archivos y
+      subdirectorios anteriores que no sean .svg ni temporales .part;
+    - datos None: borrar el archivo anterior (debug/control viejos y restos
+      .tmp-*.part), solo dentro de la transaccion, nunca antes.
+
+    Todo se prepara en un temporal dentro de `out` y cada entrada anterior se
+    respalda (copia) antes de tocar ningun destino. La instalacion sigue el
+    orden dado con os.replace. Si cualquier paso falla, el rollback restaura
+    en orden inverso cada entrada tocada desde su backup y el conjunto
+    anterior queda como estaba (sin mezcla de corridas); el temporal con los
+    backups solo se borra tras el exito o tras un rollback completo. Si el
+    rollback tambien falla, se conserva el temporal y se lanza RuntimeError
+    con su ruta: el backup nunca se destruye en un finally."""
+    out = os.fspath(out)
+    normalizadas = []
+    vistos = set()
+    for entrada in entradas:
+        nombre, datos = entrada[0], entrada[1]
+        opciones = entrada[2] if len(entrada) > 2 else {}
+        _nombre_salida(nombre)
+        if nombre in vistos:
+            raise ValueError(f"entrada duplicada en la publicacion: {nombre!r}")
+        vistos.add(nombre)
+        if isinstance(datos, dict):
+            for sub in datos:
+                _nombre_salida(sub)
+        elif datos is not None and not callable(datos) \
+                and not isinstance(datos, (str, bytes, bytearray)):
+            raise ValueError(f"contenido invalido para {nombre!r}: {type(datos).__name__}")
+        normalizadas.append((nombre, datos, opciones or {}))
+    os.makedirs(out, exist_ok=True)
+    for nombre, datos, _ in normalizadas:                 # preflight: no tocar nada si un destino no cuadra
+        dst = os.path.join(out, nombre)
+        if isinstance(datos, dict):
+            if os.path.lexists(dst) and not os.path.isdir(dst):
+                raise ValueError(f"{dst} existe y no es un directorio; no se toca la salida anterior")
+        elif os.path.isdir(dst) and not os.path.islink(dst):
+            raise ValueError(f"{dst} es un directorio; no se toca la salida anterior")
+    staging = tempfile.mkdtemp(dir=out, prefix=".tmp-publicacion-")
+    preparados = os.path.join(staging, "nuevos")
+    respaldos = os.path.join(staging, "backup")
+    os.makedirs(preparados)
+    os.makedirs(respaldos)
+    estados = []
+    try:
+        # Preparacion completa (contenidos nuevos + backups) sin tocar destinos.
+        for i, (nombre, datos, opciones) in enumerate(normalizadas):
+            dst = os.path.join(out, nombre)
+            estado = dict(nombre=nombre, dst=dst, preparado=os.path.join(preparados, str(i)),
+                          backup=os.path.join(respaldos, str(i)), tocada=False,
+                          tipo_anterior="ninguno", enlace=None)
+            if os.path.islink(dst):
+                estado.update(tipo_anterior="enlace", enlace=os.readlink(dst))
+            elif os.path.isdir(dst):
+                estado["tipo_anterior"] = "directorio"
+                shutil.copytree(dst, estado["backup"])
+            elif os.path.lexists(dst):
+                estado["tipo_anterior"] = "archivo"
+                shutil.copy2(dst, estado["backup"])
+            if isinstance(datos, dict):
+                os.makedirs(estado["preparado"])
+                for sub, contenido in datos.items():
+                    _escribir_preparado(os.path.join(estado["preparado"], sub), contenido)
+                if opciones.get("preservar_no_svg") and estado["tipo_anterior"] == "directorio":
+                    for sub in sorted(os.listdir(dst)):
+                        ruta = os.path.join(dst, sub)
+                        if sub.endswith(".svg") or (sub.startswith(".tmp-") and sub.endswith(".part")):
+                            continue
+                        destino = os.path.join(estado["preparado"], sub)
+                        if sub in datos:
+                            raise ValueError(f"{sub!r} choca con un archivo nuevo de {nombre}/")
+                        if os.path.isdir(ruta) and not os.path.islink(ruta):
+                            shutil.copytree(ruta, destino)
+                        elif os.path.isfile(ruta):
+                            shutil.copy2(ruta, destino)
+            elif datos is not None and not callable(datos):
+                _escribir_preparado(estado["preparado"], datos)
+            estados.append(estado)
+        # Instalacion en orden. La plantilla (callable) se genera aqui, en su
+        # turno, con el banco ya intercambiado; si su generacion o cualquier
+        # instalacion/borrado falla, el rollback de abajo lo deshace todo.
+        for estado, (nombre, datos, _) in zip(estados, normalizadas):
+            if callable(datos):
+                _escribir_preparado(estado["preparado"], datos())
+            estado["tocada"] = True
+            if datos is None:
+                if estado["tipo_anterior"] != "ninguno":
+                    _quitar_entrada(estado["dst"])
+            elif isinstance(datos, dict):
+                if estado["tipo_anterior"] != "ninguno":
+                    _quitar_entrada(estado["dst"])        # el backup ya guarda el directorio anterior
+                os.replace(estado["preparado"], estado["dst"])
+            else:
+                os.replace(estado["preparado"], estado["dst"])
+    except BaseException as e:
+        errores = []
+        for estado in reversed(estados):
+            if not estado["tocada"]:
+                continue
+            try:
+                _restaurar_entrada(estado)
+            except Exception as re:                       # seguir restaurando el resto
+                errores.append(f"{estado['nombre']}: {re}")
+        if errores:
+            raise RuntimeError(
+                f"publicacion fallida ({e}) y rollback incompleto ({'; '.join(errores)}); "
+                f"backup conservado en {staging}") from e
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    shutil.rmtree(staging, ignore_errors=True)            # exito: backups ya no hacen falta
+
+
 def id_candidato(pagina, renglon, pos, token, bbox, dpi):
     """Id estable de una palabra candidata, para revisarla y aprobarla a mano.
 
@@ -173,26 +354,26 @@ def _aprobados_de_args(a):
     return cargar_aprobados(getattr(a, "aprobados", None), getattr(a, "aprobar", None))
 
 
-def _limpiar_diagnosticos_viejos(out, control):
-    """Borra diagnosticos de la corrida anterior antes de publicar los nuevos (H11).
+def _diagnosticos_viejos(out, control, debug_nuevos=()):
+    """Diagnosticos de la corrida anterior que esta corrida ya no produce (H11).
 
-    Todos los debug_p*.jpg de `out` (las paginas de esta corrida se escriben
-    despues; si no se pasa --debug no debe quedar ninguna pagina vieja) y
-    control.csv si esta corrida no pasa --control. No toca banco.json,
-    banco_svg/, tabla.csv, cortes.csv ni la plantilla: esos se conservan o se
-    reemplazan atomicamente. Devuelve los nombres borrados."""
-    borrados = []
+    Solo los lista, no borra nada: los debug_p*.jpg de `out` que no estan en
+    `debug_nuevos` (sin --debug, todos) y control.csv si esta corrida no pasa
+    --control. Su borrado va como entradas None de la transaccion de
+    publicacion, con backup, para que un fallo a mitad no deje la salida sin
+    los diagnosticos anteriores ni con mezcla de corridas."""
+    viejos = []
     if not os.path.isdir(out):
-        return borrados
+        return viejos
     for nombre in sorted(os.listdir(out)):
         ruta = os.path.join(out, nombre)
         if not os.path.isfile(ruta):
             continue
-        if (nombre.startswith("debug_p") and nombre.endswith(".jpg")) \
+        if (nombre.startswith("debug_p") and nombre.endswith(".jpg")
+                and nombre not in debug_nuevos) \
                 or (nombre == "control.csv" and not control):
-            os.unlink(ruta)
-            borrados.append(nombre)
-    return borrados
+            viejos.append(nombre)
+    return viejos
 
 
 def _ids_marcados_en_plantilla(out):
@@ -904,70 +1085,53 @@ def escala_documento(a, tr):
     return escalas_documento(a, tr)[0]
 
 
-def _intercambiar_banco(out, banco_dict, svgs):
-    """Prepara banco.json + banco_svg/ en temporal y los intercambia (H11).
+def _entradas_banco(out, banco_dict, svgs):
+    """Entradas de transaccion para banco_svg/ + banco.json, o None si vacio.
 
-    Devuelve False sin tocar el banco anterior si el resultado esta vacio:
-    una construccion que no acepta ninguna palabra (o una lista de aprobados
-    que no coincide con ningun id) nunca reemplaza un banco bueno por uno
-    vacio ni borra su banco_svg/. Si el resultado no esta vacio, se valida el
-    banco temporal antes del intercambio; banco_svg/ se cambia por renombre
-    de directorio (conservando archivos que no sean .svg) y banco.json al
-    final, con vuelta atras si algo falla a mitad."""
+    Valida el banco (ida y vuelta por JSON) y los nombres SVG antes de tocar
+    la salida: un banco vacio o invalido nunca reemplaza un banco bueno ni
+    borra su banco_svg/. Los restos .tmp-*.part de escrituras interrumpidas
+    se borran dentro de la misma transaccion, con backup, no despues del
+    intercambio sin vuelta atras."""
     palabras = banco_dict.get("palabras") or {}
     total = sum(len(vs) for vs in palabras.values()) if isinstance(palabras, dict) else 0
     if not total:
-        return False
+        if svgs:
+            raise ValueError(f"banco temporal inconsistente: 0 variantes y {len(svgs)} SVG")
+        return None
     if len(svgs) != total:
         raise ValueError(f"banco temporal inconsistente: {total} variantes y {len(svgs)} SVG")
-    os.makedirs(out, exist_ok=True)
-    destino_svg = os.path.join(out, "banco_svg")
-    if os.path.exists(destino_svg) and not os.path.isdir(destino_svg):
-        raise ValueError(f"{destino_svg} existe y no es un directorio; no se toca el banco anterior")
-    staging = tempfile.mkdtemp(dir=out, prefix=".tmp-banco-")
-    backup = None
-    try:
-        staged_svg = os.path.join(staging, "banco_svg")
-        os.makedirs(staged_svg)
-        for nombre, svg in svgs:
-            with open(os.path.join(staged_svg, nombre), "w", encoding="utf-8") as f:
-                f.write(svg)
-        staged_json = os.path.join(staging, "banco.json")
-        with open(staged_json, "w", encoding="utf-8") as f:
-            f.write(json.dumps(banco_dict, ensure_ascii=False))
-        cargar_banco(staged_json)                       # no se intercambia un banco invalido
-        if os.path.isdir(destino_svg):
-            for nombre in os.listdir(destino_svg):
-                ruta = os.path.join(destino_svg, nombre)
-                if os.path.isfile(ruta) and not nombre.endswith(".svg") \
-                        and not (nombre.startswith(".tmp-") and nombre.endswith(".part")):
-                    shutil.copy2(ruta, os.path.join(staged_svg, nombre))
-        try:
-            if os.path.isdir(destino_svg):
-                backup = tempfile.mkdtemp(dir=out, prefix=".tmp-banco-viejo-")
-                os.rmdir(backup)
-                os.replace(destino_svg, backup)
-            os.replace(staged_svg, destino_svg)
-            os.replace(staged_json, os.path.join(out, "banco.json"))
-        except BaseException:
-            # Vuelta atras: el banco.json anterior sigue intacto (se reemplaza
-            # al final); se restaura tambien su banco_svg/.
-            if backup is not None and os.path.isdir(backup):
-                if os.path.isdir(destino_svg):
-                    shutil.rmtree(destino_svg)
-                os.replace(backup, destino_svg)
-                backup = None
-            raise
-        for nombre in os.listdir(out):
+    nombres = [nombre for nombre, _ in svgs]
+    if len(set(nombres)) != len(nombres) or any(
+            _nombre_salida(n) != n or not n.endswith(".svg") for n in nombres):
+        raise ValueError(f"nombres SVG invalidos o duplicados: {nombres!r}")
+    texto = json.dumps(banco_dict, ensure_ascii=False, allow_nan=False)
+    validar_banco(json.loads(texto))                    # no se intercambia un banco invalido
+    entradas = [("banco_svg", dict(svgs), {"preservar_no_svg": True}),
+                ("banco.json", texto)]
+    if os.path.isdir(out):
+        for nombre in sorted(os.listdir(out)):
             ruta = os.path.join(out, nombre)
-            if os.path.isfile(ruta) and nombre.startswith(".tmp-") and nombre.endswith(".part"):
-                os.unlink(ruta)                           # resto de una escritura interrumpida
-        return True
-    finally:
-        if backup is not None and os.path.isdir(backup):
-            shutil.rmtree(backup, ignore_errors=True)
-        shutil.rmtree(staging, ignore_errors=True)
+            if os.path.isfile(ruta) and not os.path.islink(ruta) \
+                    and nombre.startswith(".tmp-") and nombre.endswith(".part"):
+                entradas.append((nombre, None))
+    return entradas
 
+
+def _intercambiar_banco(out, banco_dict, svgs):
+    """Intercambia banco.json + banco_svg/ en una transaccion con backup (H11).
+
+    Devuelve False sin tocar el banco anterior si el resultado esta vacio.
+    Si no, banco_svg/ (conservando archivos que no sean .svg) y banco.json se
+    instalan con rollback completo: si el intercambio falla en cualquier
+    paso, incluido el borrado de restos .tmp-*.part ya con el banco nuevo en
+    su sitio, se restaura el banco anterior desde el backup; sin banco_svg/
+    anterior, el nuevo se retira y no queda huerfano."""
+    entradas = _entradas_banco(out, banco_dict, svgs)
+    if entradas is None:
+        return False
+    _publicar_transaccion(out, entradas)
+    return True
 
 def construir(a):
     rescate_conf = getattr(a, "rescate_conf_min", RESCATE_CONF_MIN)
@@ -994,6 +1158,7 @@ def construir(a):
     marcados_previos = _ids_marcados_en_plantilla(a.out)
     filas, cortes_csv, banco, control, svgs = [], [], {}, [], []
     filas_plantilla, debug_bytes, publicados = [], {}, set()
+    paginas_vistas = []
     ids_vistos = set()
     S = dict(gaps=[], tilts=[], resid=[], pitches=[])
     ref, xh_hoja, xh_documento, info_escala = escalas_documento(a, tr)
@@ -1001,6 +1166,7 @@ def construir(a):
     for aviso in info_escala["avisos"]:
         print(f"[aviso escala] {aviso}", file=sys.stderr)
     for pg, rgb in paginas(a.pdf, a.dpi):
+        paginas_vistas.append(pg)
         m, gg, t = segmentar(rgb, pg <= a.pag_rejilla, a.umbral, a.tinta)
         lab, st, lins = renglones(m, a.dpi)
         real = tr.get(pg, [])
@@ -1169,54 +1335,105 @@ def construir(a):
                                         estado="excluido (sin_detectar); aprobar el id no lo mete al banco",
                                         candidatos=[]))
         if dbg is not None:
-            # Se guarda en memoria y se publica con el resto de diagnosticos,
-            # tras borrar los debug_p*.jpg de la corrida anterior (H11).
-            ok, buf = cv2.imencode(".jpg", cv2.resize(dbg[..., ::-1], None, fx=.6, fy=.6),
-                                   [cv2.IMWRITE_JPEG_QUALITY, 85])
-            if ok:
-                debug_bytes[pg] = buf.tobytes()
+            # Se guarda en memoria y se publica con el resto en la transaccion
+            # final (H11). Debug completo o nada: si una pagina no se puede
+            # codificar se aborta sin publicar un debug parcial y sin tocar
+            # banco, diagnosticos ni plantilla anteriores.
+            try:
+                ok, buf = cv2.imencode(".jpg", cv2.resize(dbg[..., ::-1], None, fx=.6, fy=.6),
+                                       [cv2.IMWRITE_JPEG_QUALITY, 85])
+            except Exception as e:
+                ok, buf = False, None
+                print(f"[error] debug p{pg} no se pudo codificar: {e}", file=sys.stderr)
+            if not ok or buf is None:
+                print(f"No se publica nada: debug incompleto (falta p{pg}); banco, diagnosticos "
+                      f"y plantilla anteriores quedan intactos.", file=sys.stderr)
+                return 2
+            debug_bytes[pg] = buf.tobytes()
     if aprobados is not None:
         desconocidos = sorted(aprobados - ids_vistos)
         if desconocidos:
             print(f"[aviso] ids aprobados que no coinciden con ningun candidato: {', '.join(desconocidos)}",
                   file=sys.stderr)
-    # Diagnosticos (atomicos): tabla/cortes/control/debug/plantilla muestran
-    # los ids candidatos aunque no se publique banco (H8/H11/H12). Antes de
-    # publicarlos se borran los debug_p*.jpg viejos y control.csv si esta
-    # corrida no pasa --control, para no dejar paginas de la corrida anterior.
-    _limpiar_diagnosticos_viejos(a.out, a.control)
+    if a.debug and set(debug_bytes) != set(paginas_vistas):
+        print(f"No se publica nada: debug incompleto (paginas {sorted(debug_bytes)} de "
+              f"{paginas_vistas}); banco, diagnosticos y plantilla anteriores quedan intactos.",
+              file=sys.stderr)
+        return 2
+    # Todo el contenido se prepara en memoria y se publica en UNA transaccion
+    # (H11): banco (si hay ids que entren) + tabla/cortes/control/debug +
+    # plantilla, con backup y rollback del conjunto. Los diagnosticos viejos
+    # (debug_p*.jpg que ya no salen, control.csv sin --control) se borran
+    # dentro de la transaccion, nunca antes, y la plantilla se genera al
+    # final, ya intercambiado el banco, para que "publicado en esta corrida"
+    # solo aparezca si el banco entro de verdad.
     buf = io.StringIO()
     w = csv.DictWriter(buf, "pagina renglon detectadas en_banco reales pasa pagina_alineada guiadas metodo "
                             "confianza motivo revision_manual ids_candidatos ids_aprobados min_hueco_xh hueco_ambiguo_xh max_grosor peor_ancho_sigma rms_ancho_sigma escala_rel texto".split(), restval="")
     w.writeheader()
     w.writerows(filas)
-    escribir_atomico(f"{a.out}/tabla.csv", buf.getvalue())
+    tabla_texto = buf.getvalue()
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow("pagina renglon corte palabra_izq palabra_der tipo hueco_xh grosor_trazos margen x_px aceptado".split())
     w.writerows(cortes_csv)
-    escribir_atomico(f"{a.out}/cortes.csv", buf.getvalue())
+    cortes_texto = buf.getvalue()
+    control_texto = None
     if a.control:
         buf = io.StringIO()
         w = csv.writer(buf)
         w.writerow("pagina renglon tipo palabras pasa confianza rms_ancho_sigma peor_ancho_sigma hueco_ambiguo_xh escala_rel motivo texto".split())
         w.writerows(control)
-        escribir_atomico(f"{a.out}/control.csv", buf.getvalue())
+        control_texto = buf.getvalue()
+    nd, nr = sum(f["en_banco"] for f in filas), sum(f["reales"] for f in filas)
+    n_candidatos = sum(len(f["candidatos"]) for f in filas_plantilla)
+    anterior = os.path.join(a.out, "banco.json")
+    entradas_banco = None
+    if not diagnostico and aprobados:
+        banco_dict = dict(dpi=a.dpi, stats=S, palabras=banco,
+                          escala=dict(xh_documento=xh_documento,
+                                      xh_hoja={str(pg): v for pg, v in sorted(xh_hoja.items())},
+                                      renglones_utilizables={str(pg): v for pg, v in
+                                                             sorted(info_escala["renglones_utilizables"].items())},
+                                      renglones_descartados_altura={str(pg): v for pg, v in
+                                                                    sorted(info_escala["renglones_descartados_altura"].items())},
+                                      hojas_sin_renglones_utilizables=info_escala["hojas_sin_renglones_utilizables"],
+                                      avisos=info_escala["avisos"]))
+        try:
+            entradas_banco = _entradas_banco(a.out, banco_dict, svgs)
+        except (OSError, ValueError) as e:
+            print(f"No se publica nada (banco invalido o inconsistente): {e}; banco, "
+                  f"diagnosticos y plantilla anteriores quedan intactos.", file=sys.stderr)
+            return 2
+    publica_banco = entradas_banco is not None
+    # Sin intercambio no hay publicados que anunciar en la plantilla, aunque
+    # hubiera candidatos que pasaran la puerta o ids aprobados sin coincidencia.
+    publicados_plantilla = publicados if publica_banco else set()
+    marcados = (aprobados or set()) | marcados_previos
+    debug_nuevos = {f"debug_p{pg}.jpg" for pg in debug_bytes}
+    entradas = list(entradas_banco or [])
+    entradas += [("tabla.csv", tabla_texto), ("cortes.csv", cortes_texto)]
+    if a.control:
+        entradas.append(("control.csv", control_texto))
+    entradas += [(f"debug_p{pg}.jpg", datos) for pg, datos in sorted(debug_bytes.items())]
+    entradas += [(nombre, None)
+                 for nombre in _diagnosticos_viejos(a.out, a.control, debug_nuevos)]
+    entradas.append(("plantilla_aprobados.txt",
+                     lambda: _texto_plantilla(filas_plantilla, marcados,
+                                              publicados_plantilla, info_escala["avisos"])))
+    try:
+        _publicar_transaccion(a.out, entradas)
+    except (OSError, ValueError, RuntimeError) as e:
+        detalle = ("revisa el backup conservado" if "backup conservado" in str(e)
+                   else "banco, diagnosticos y plantilla anteriores quedan restaurados")
+        print(f"No se publica nada: {e}; {detalle}.", file=sys.stderr)
+        return 2
+    if a.control:
         print("Control (aceptados / probados); en todo lo que no es 'correcto' se busca 0 "
               "(un 'correcto' de una palabra tampoco pasa sin aprobar su id):")
         for tipo in ("correcto", "otro_renglon", "orden_rotado", "falta_palabra", "sobra_palabra"):
             v = [c[4] for c in control if c[2] == tipo]
             print(f"  {tipo:14s} {sum(v)}/{len(v)}")
-    for pg, datos in sorted(debug_bytes.items()):
-        escribir_atomico(f"{a.out}/debug_p{pg}.jpg", datos)
-    # Plantilla atomica con los candidatos comentados; se conservan
-    # descomentados los aprobados de esta corrida y los ya marcados antes.
-    marcados = (aprobados or set()) | marcados_previos
-    escribir_atomico(f"{a.out}/plantilla_aprobados.txt",
-                     _texto_plantilla(filas_plantilla, marcados, publicados, info_escala["avisos"]))
-    nd, nr = sum(f["en_banco"] for f in filas), sum(f["reales"] for f in filas)
-    n_candidatos = sum(len(f["candidatos"]) for f in filas_plantilla)
-    anterior = os.path.join(a.out, "banco.json")
     if diagnostico:
         # H8: sin aprobados no se intercambia ni se crea banco; el anterior
         # (banco.json y banco_svg/) queda exactamente como estaba.
@@ -1239,21 +1456,7 @@ def construir(a):
         print(f"palabras en banco nuevo=0 transcritas={nr} | candidatos={n_candidatos}\n"
               f"Salida: {a.out}/ (diagnosticos y plantilla actualizados, banco no reemplazado)")
         return 2
-    banco_dict = dict(dpi=a.dpi, stats=S, palabras=banco,
-                      escala=dict(xh_documento=xh_documento,
-                                  xh_hoja={str(pg): v for pg, v in sorted(xh_hoja.items())},
-                                  renglones_utilizables={str(pg): v for pg, v in
-                                                         sorted(info_escala["renglones_utilizables"].items())},
-                                  renglones_descartados_altura={str(pg): v for pg, v in
-                                                                sorted(info_escala["renglones_descartados_altura"].items())},
-                                  hojas_sin_renglones_utilizables=info_escala["hojas_sin_renglones_utilizables"],
-                                  avisos=info_escala["avisos"]))
-    try:
-        intercambiado = _intercambiar_banco(a.out, banco_dict, svgs)
-    except (OSError, ValueError) as e:
-        print(f"No se reemplaza el banco anterior: {e}", file=sys.stderr)
-        return 2
-    if not intercambiado:
+    if not publica_banco:
         if os.path.exists(anterior):
             try:
                 cargar_banco(anterior)

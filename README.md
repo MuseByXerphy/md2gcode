@@ -286,10 +286,13 @@ MIT.
   alineados y utilizables (títulos atípicos, sueltos y páginas desalineadas
   fuera; hoja sin utilizables usa escala 1 con aviso en `stats.avisos_escala`);
   banco preparado en temporal e intercambiado solo si hay ids aprobados que
-  entren, sin reemplazar un banco bueno; diagnósticos viejos
-  (`debug_p*.jpg`, `control.csv` sin `--control`) borrados antes de publicar
-  los nuevos; escrituras atómicas; SVG con colores/números validados y
-  atributos escapados; 37 pruebas sintéticas en `tests/test_manuscrito.py`.
+  entren, sin reemplazar un banco bueno; la publicación es una sola
+  transacción con backup y rollback (banco + diagnósticos + plantilla, la
+  plantilla generada al final tras el intercambio; diagnósticos viejos
+  `debug_p*.jpg`/`control.csv` borrados solo dentro de la transacción, nunca
+  antes, y debug completo o no se publica nada); SVG con colores/números
+  validados y atributos escapados; 43 pruebas sintéticas en
+  `tests/test_manuscrito.py`.
   El conteo en escaneos reales no se re-midió en estos cambios.
 - Pendiente: hojas par/impar del usuario, su juicio de parecido, conectar el
   banco y el extractor de estructura al G-code, captura táctil para orden de
