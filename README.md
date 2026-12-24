@@ -303,3 +303,6 @@ parámetros, generar PDF), Lienzo en vivo y Coordenadas.
   Claude de la ronda de handles/hoja guía (se implementó sin navegador,
   con revisión interna paralela; no se consultó a DeepSeek ni a Claude).
 - Al girar la hoja guía, los campos ya creados no giran con ella.
+
+
+Pendiente editor E4 preview: HTML dibuja fuentes navegador, no trazos reales motor; Tk LienzoEnVivo sí trazos reales. Falta endpoint/embebido segmentos motor en HTML.

@@ -90,6 +90,8 @@
     <label>Origen x (mm) <input id="cal-origen-x" type="number" step="0.1" value="-20.45" onchange="leerCalibracion()"></label>
     <label>Origen y (mm) <input id="cal-origen-y" type="number" step="0.1" value="-34.7" onchange="leerCalibracion()"></label>
   </div>
+  <label><input type="checkbox" id="cal-origen-confirmado" onchange="leerCalibracion()">
+    Confirmo el origen propuesto/medida (obligatorio para exportar)</label>
   <div class="fila">
     <label>Escala x <input id="cal-escala-x" type="number" step="0.001" value="1" onchange="leerCalibracion()"></label>
     <label>Escala y <input id="cal-escala-y" type="number" step="0.001" value="1" onchange="leerCalibracion()"></label>
@@ -136,7 +138,7 @@ function hojaMm(cal) {
   function eje(mm, px, dpiManual, dpiArchivo) {
     if (mm > 0) return mm;
     var dpi = dpiManual > 0 ? dpiManual : dpiArchivo;
-    if (px > 0 && dpi > 0) return px / dpi * 25.4;
+    if (px > 0 && dpi >= 150) return px / dpi * 25.4;
     return null;
   }
   var ancho = eje(cal.hoja_ancho_mm, cal.imagen_ancho_px, cal.dpi_x,
@@ -315,7 +317,7 @@ var calibracion = {activa: false, hoja_ancho_mm: null, hoja_alto_mm: null,
                    imagen_ancho_px: null,
                    imagen_alto_px: null, origen_x_mm: -20.45,
                    origen_y_mm: -34.7, escala_x: 1, escala_y: 1,
-                   opacidad: 0.45};
+                   opacidad: 0.45, origen_confirmado: false};
 
 function profileDefault() {
   return {
@@ -478,6 +480,7 @@ function leerCalibracion() {
   calibracion.origen_y_mm = numONulo('cal-origen-y') || 0;
   calibracion.escala_x = numONulo('cal-escala-x') || 1;
   calibracion.escala_y = numONulo('cal-escala-y') || 1;
+  calibracion.origen_confirmado = document.getElementById('cal-origen-confirmado').checked;
   calibracion.opacidad = parseFloat(
     document.getElementById('cal-opacidad').value);
   render();
@@ -496,6 +499,7 @@ function sincronizarCalibracion() {
   poner('cal-escala-x', calibracion.escala_x);
   poner('cal-escala-y', calibracion.escala_y);
   poner('cal-opacidad', calibracion.opacidad);
+  document.getElementById('cal-origen-confirmado').checked = !!calibracion.origen_confirmado;
 }
 function cargarFondo() {
   var f = document.getElementById('bg-file').files[0];
@@ -752,6 +756,13 @@ function layoutJSON() {
     {blocks: blocks, perfil: perfil, calibracion: calibracion}, null, 2);
 }
 function exportBloqueada() {
+  if (calibracion.activa && !calibracion.origen_confirmado) {
+    alert('Confirma explicitamente el origen propuesto antes de exportar.'); return true;
+  }
+  var dpiBajo = [calibracion.dpi_x, calibracion.dpi_y, calibracion.dpi_archivo_x, calibracion.dpi_archivo_y].some(function(d){return d && d < 150;});
+  if (calibracion.activa && dpiBajo && !(calibracion.hoja_ancho_mm > 0 && calibracion.hoja_alto_mm > 0)) {
+    alert('DPI <150 bloqueado: escribe mm fisicos confirmados.'); return true;
+  }
   if (calibracion.activa && !hojaMm(calibracion)) {
     alert('Falta el tamaño físico: escribe mm o DPI del escaneo.');
     return true;

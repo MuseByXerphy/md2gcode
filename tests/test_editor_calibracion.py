@@ -36,7 +36,7 @@ def _bloque(**kw):
 
 def _layout_calibrado(*bloques, **cal):
     base = {"activa": True, "hoja_ancho_mm": 200.0, "hoja_alto_mm": 275.0,
-            "origen_x_mm": -12.5, "origen_y_mm": -32.5, "opacidad": 0.4}
+            "origen_x_mm": -12.5, "origen_y_mm": -32.5, "opacidad": 0.4, "origen_confirmado": True}
     base.update(cal)
     return {"blocks": list(bloques) or [_bloque()],
             "perfil": {"pagina": {"ancho": 800, "alto": 1100},
@@ -63,12 +63,12 @@ class CalibracionTest(unittest.TestCase):
     def test_dpi_por_eje_deriva_hoja(self):
         layout = _layout_calibrado(
             hoja_ancho_mm=None, hoja_alto_mm=None,
-            dpi_x=200, dpi_y=100,
-            imagen_ancho_px=1600, imagen_alto_px=1000,
+            dpi_x=200, dpi_y=200,
+            imagen_ancho_px=1600, imagen_alto_px=2000,
             origen_x_mm=0, origen_y_mm=0)
         cal = cargar_layout(layout)["calibracion"]
         self.assertAlmostEqual(cal["hoja_ancho_mm"], 203.2)   # 1600/200*25.4
-        self.assertAlmostEqual(cal["hoja_alto_mm"], 254.0)    # 1000/100*25.4
+        self.assertAlmostEqual(cal["hoja_alto_mm"], 254.0)    # 2000/200*25.4
         # sx/sy difieren >0.5 %: exportación bloqueada (E1).
         with self.assertRaises(ValueError):
             transformacion(layout)
@@ -220,8 +220,8 @@ cerca(tr.sx, 0.25, 'sx'); cerca(tr.sy, 0.25, 'sy');
 var p = puntoMm(tr, 100, 200);
 cerca(p.x, 12.5, 'punto x'); cerca(p.y, 192.5, 'punto y');
 /* DPI por eje: mismo número que Python. */
-var calDpi = {activa: true, dpi_x: 200, dpi_y: 100,
-              imagen_ancho_px: 1600, imagen_alto_px: 1100};
+var calDpi = {activa: true, dpi_x: 200, dpi_y: 200,
+              imagen_ancho_px: 1600, imagen_alto_px: 2200};
 cerca(hojaMm(calDpi).ancho, 203.2, 'hoja dpi x');
 cerca(hojaMm(calDpi).alto, 279.4, 'hoja dpi y');
 /* Esquina se: arrastrar la diagonal al doble duplica escala, origen fijo. */
@@ -292,3 +292,12 @@ console.log('JS OK');
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConfirmacionOrigenYDpiBajoTest(unittest.TestCase):
+    def test_origen_sin_confirmar_bloquea(self):
+        with self.assertRaisesRegex(ValueError, "confirma"):
+            cargar_layout(_layout_calibrado(origen_confirmado=False))
+    def test_dpi_menor_150_sin_mm_bloquea(self):
+        with self.assertRaisesRegex(ValueError, "<150"):
+            cargar_layout(_layout_calibrado(hoja_ancho_mm=None, dpi_x=72, imagen_ancho_px=800))

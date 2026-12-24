@@ -476,6 +476,8 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
     ttk.Entry(barra2, textvariable=escala_x_var, width=6).pack(side="left")
     escala_y_var = tk.StringVar(value="1")
     ttk.Entry(barra2, textvariable=escala_y_var, width=6).pack(side="left", padx=(2, 0))
+    origen_confirmado_var = tk.BooleanVar(value=False)
+    ttk.Checkbutton(barra2, text="Confirmo origen", variable=origen_confirmado_var).pack(side="left", padx=(8, 0))
 
     # --- barra 3: campo ---
     barra3 = ttk.Frame(contenedor)
@@ -792,6 +794,9 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
     def generar_gcode():
         if not estado["campos"]:
             messagebox.showinfo("G-code", "No hay campos para generar.")
+            return
+        if not origen_confirmado_var.get():
+            messagebox.showerror("G-code", "Confirma explicitamente el origen propuesto antes de exportar.")
             return
         ruta = filedialog.asksaveasfilename(
             title="Guardar G-code",

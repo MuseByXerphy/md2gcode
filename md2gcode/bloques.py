@@ -217,6 +217,8 @@ def _normalizar_calibracion(cruda):
                     f"calibracion: falta el {eje} físico de la hoja "
                     f"({mm}, o {px} + {dpi}/{dpi_arch}); "
                     "escribe el tamaño en mm o los DPI del escaneo")
+            if dpi_efectivo < 150:
+                raise ValueError(f"calibracion: DPI {dpi_efectivo:g} <150 en {eje}; escribe mm fisicos confirmados")
             cal[mm] = cal[px] / dpi_efectivo * 25.4
     cal["origen_x_mm"] = _cal_numero(cruda, "origen_x_mm", 0.0)
     cal["origen_y_mm"] = _cal_numero(cruda, "origen_y_mm", 0.0)
@@ -227,6 +229,9 @@ def _normalizar_calibracion(cruda):
     cal["opacidad"] = _cal_numero(cruda, "opacidad", 0.45)
     if not (0.0 <= cal["opacidad"] <= 1.0):
         raise ValueError("calibracion.opacidad debe estar entre 0 y 1")
+    cal["origen_confirmado"] = bool(cruda.get("origen_confirmado"))
+    if not cal["origen_confirmado"]:
+        raise ValueError("calibracion: confirma explicitamente el origen propuesto antes de exportar")
     cal["activa"] = True
     return cal
 
