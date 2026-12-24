@@ -1,4 +1,4 @@
-"""Pruebas sinteticas de md2gcode/humanizer/manuscrito.py (H1-H5, H7).
+"""Pruebas sinteticas de md2gcode/humanizer/manuscrito.py (H1-H11).
 
 Todo el material es sintetico: barras dibujadas por programa y bancos de
 variantes inventados. Ninguna letra ni escaneo real.
@@ -62,16 +62,18 @@ def args_construir(pdf, trans, out, **kw):
                 umbral=None, tinta="ambas", exigir_alineacion=False, debug=True,
                 control=True, conf_min=M.CONF_MIN, max_rms=M.MAX_RMS,
                 max_ancho=M.MAX_Z, max_escala=0.0, permitir_una_palabra=False,
-                rescate_conf_min=M.RESCATE_CONF_MIN)
+                aprobados=None, aprobar=[], rescate_conf_min=M.RESCATE_CONF_MIN)
     base.update(kw)
     return argparse.Namespace(**base)
 
 
-def variante(vid, w=100, h=50, baseline=40, x_height=40, color="#111111", tinta="negra"):
-    return dict(id=vid, w=w, h=h, baseline=baseline, x_height=x_height, slant=0.0,
-                tinta=tinta, color=color,
-                contornos=[[[0, 0], [w, 0], [w, baseline], [0, baseline]]],
-                bbox=[0, 0, w, h])
+def variante(vid, w=100, h=50, baseline=40, x_height=40, color="#111111", tinta="negra", **extra):
+    v = dict(id=vid, w=w, h=h, baseline=baseline, x_height=x_height, slant=0.0,
+             tinta=tinta, color=color,
+             contornos=[[[0, 0], [w, 0], [w, baseline], [0, baseline]]],
+             bbox=[0, 0, w, h])
+    v.update(extra)
+    return v
 
 
 def banco(palabras, dpi=300, stats=None):
@@ -82,7 +84,7 @@ def banco(palabras, dpi=300, stats=None):
 def args_componer(frase, banco_path, out, **kw):
     base = dict(frase=frase, banco=str(banco_path), out=str(out), ancho=2200, semilla=0,
                 tinta="auto", fondo="#ffffff", parcial=False,
-                dpi_salida=M.DPI_SALIDA, altura_x=None)
+                dpi_salida=M.DPI_SALIDA, altura_x=None, aprobados=None, aprobar=[])
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -127,9 +129,9 @@ class TestUnaPalabra(unittest.TestCase):
 
     def test_permitir_tras_revision_manual(self):
         lab, st, lins = self._linea_unica()
-        meta = M.palabras(lins[1][2], st, lab, ["volumen"], permitir_una_palabra=True)[2]
+        meta = M.palabras(lins[1][2], st, lab, ["volumen"], una_palabra_aprobada=True)[2]
         self.assertEqual(meta["pasa"], 1)
-        self.assertEqual(meta["motivo"], "una_palabra_manual")
+        self.assertEqual(meta["motivo"], "una_palabra_aprobada_manual")
         self.assertEqual(meta["conf"], "")
         self.assertEqual(meta["revision_manual"], 0)
 
@@ -354,10 +356,104 @@ class TestSvgSeguro(unittest.TestCase):
             self.assertEqual(rc, 0)
 
 
+class TestAprobacionManualIds(unittest.TestCase):
+    """H8/H10: ids estables; solo ids aprobados entran/se usan."""
+
+    def test_id_estable_y_sensible_a_palabra_y_caja(self):
+        a = M.id_candidato(1, 2, 1, "Volumen", [100, 200, 260, 240], 300)
+        self.assertEqual(a, M.id_candidato(1, 2, 1, "volumen", [100, 200, 260, 240], 300))
+        self.assertRegex(a, r"^p1r2w1-[0-9a-f]{10}$")
+        self.assertNotEqual(a, M.id_candidato(1, 2, 1, "titulo", [100, 200, 260, 240], 300))
+        self.assertNotEqual(a, M.id_candidato(1, 2, 1, "volumen", [130, 200, 290, 240], 300))
+        # Misma caja fisica a otro dpi: mismo id.
+        self.assertEqual(a, M.id_candidato(1, 2, 1, "volumen", [200, 400, 520, 480], 600))
+
+    def test_cargar_aprobados_texto_json_y_vacio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            txt = Path(tmp) / "aprobados.txt"
+            txt.write_text("# revisados\np1r2w1-abc, p1r3w1-def\n\n", encoding="utf-8")
+            self.assertEqual(M.cargar_aprobados(txt), {"p1r2w1-abc", "p1r3w1-def"})
+            js = Path(tmp) / "aprobados.json"
+            js.write_text(json.dumps({"aprobados": ["x1", "x2"]}), encoding="utf-8")
+            self.assertEqual(M.cargar_aprobados(js, ["x3"]), {"x1", "x2", "x3"})
+            vacio = Path(tmp) / "vacio.txt"
+            vacio.write_text("# ninguno\n", encoding="utf-8")
+            self.assertEqual(M.cargar_aprobados(vacio), set())   # lista vacia != sin lista
+            self.assertIsNone(M.cargar_aprobados())
+            with self.assertRaises(ValueError):
+                M.cargar_aprobados(ids=["con espacio"])
+
+    def test_componer_solo_usa_aprobadas(self):
+        B = banco({"hola": [variante("no", aprobada=False, aprobacion="manual"),
+                            variante("si", aprobada=True, aprobacion="manual")],
+                   "mundo": [variante("legado")]})               # sin campo: banco viejo
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out = componer_en(tmp, B, "hola mundo")
+            self.assertEqual(rc, 0)
+            self.assertEqual([p.get("data-id") for p in paths(out)], ["si", "legado"])
+            # Con lista de ids, solo esos se usan aunque haya mas variantes.
+            rc, out = componer_en(tmp, B, "hola mundo", aprobar=["legado"])
+            self.assertEqual(rc, 2)                              # hola queda sin aprobar
+            rc, out = componer_en(tmp, B, "hola mundo", aprobar=["si", "legado"])
+            self.assertEqual(rc, 0)
+            self.assertEqual([p.get("data-id") for p in paths(out)], ["si", "legado"])
+            # Ni aprobando su id se usa una variante marcada aprobada=false.
+            rc, out = componer_en(tmp, B, "hola", aprobar=["no"])
+            self.assertEqual(rc, 2)
+
+    def test_banco_con_aprobacion_o_escala_invalidas_rechazado(self):
+        for extra in (dict(aprobada="si"), dict(aprobacion="a ojo"),
+                      dict(xh_normalizada=0), dict(xh_renglon=-40), dict(escala_hoja="2")):
+            B = banco({"hola": [variante("a", **extra)]})
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                M.validar_banco(B)
+
+
+class TestEscalaRenglonHoja(unittest.TestCase):
+    """H9: normalizar por renglon/hoja, no por la palabra suelta."""
+
+    def test_xh_efectiva(self):
+        self.assertEqual(M.xh_efectiva(variante("a", x_height=40)), 40)
+        self.assertEqual(M.xh_efectiva(variante("a", xh_renglon=80)), 80)
+        # Renglon de titulo (80) en hoja normal: queda 80, se normaliza al componer.
+        self.assertEqual(M.xh_efectiva(variante("a", xh_renglon=80, xh_hoja=40, xh_documento=40)), 80)
+        # Hoja con zoom 2x: renglon 80 en hoja de mediana 80, documento 40 -> 40.
+        self.assertEqual(M.xh_efectiva(variante("a", xh_renglon=80, xh_hoja=80, xh_documento=40)), 40)
+        self.assertEqual(M.xh_efectiva(variante("a", xh_normalizada=55, xh_renglon=80)), 55)
+
+    def test_compositor_usa_xh_normalizada_no_la_de_la_palabra(self):
+        # Misma x_height de palabra, distinto renglon: titulo se encoge.
+        B = banco({"titulo": [variante("t", w=200, h=100, baseline=80, x_height=40, xh_normalizada=80)],
+                   "prosa": [variante("p", w=100, h=50, baseline=40, x_height=40, xh_normalizada=40)]})
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out = componer_en(tmp, B, "titulo prosa")
+            self.assertEqual(rc, 0)
+            self.assertEqual([p.get("data-escala") for p in paths(out)], ["0.75", "1.5"])
+        # Mismo renglon, distinta x_height de palabra: misma escala, se
+        # conserva el tamano relativo dentro del renglon.
+        B = banco({"alta": [variante("a", w=100, h=60, baseline=50, x_height=50, xh_normalizada=40)],
+                   "baja": [variante("b", w=100, h=30, baseline=25, x_height=25, xh_normalizada=40)]})
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out = componer_en(tmp, B, "alta baja")
+            self.assertEqual(rc, 0)
+            self.assertEqual([p.get("data-escala") for p in paths(out)], ["1", "1"])
+
+
 class TestExtremoAExtremo(unittest.TestCase):
     """Construir + componer con hoja sintetica; control de una palabra en 0."""
 
-    def _construir(self, tmp, **kw):
+    def _tabla(self, out):
+        with open(Path(out) / "tabla.csv", encoding="utf-8") as f:
+            return list(csv.DictReader(f))
+
+    def _reconstruir(self, tmp, out, espera_rc=0, **kw):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = M.construir(args_construir(Path(tmp) / "hojas.pdf", Path(tmp) / "trans.json", out, **kw))
+        self.assertEqual(rc, espera_rc)
+        return rc
+
+    def _construir(self, tmp, espera_rc=0, sembrar_restos=True, **kw):
+        Path(tmp).mkdir(parents=True, exist_ok=True)
         img = imagen_sintetica()
         ok, png = cv2.imencode(".png", img)
         self.assertTrue(ok)
@@ -370,13 +466,14 @@ class TestExtremoAExtremo(unittest.TestCase):
         trans = Path(tmp) / "trans.json"
         trans.write_text(json.dumps(TRANS), encoding="utf-8")
         out = Path(tmp) / "salida"
-        (out / "banco_svg").mkdir(parents=True)
-        (out / "banco_svg" / "viejo_p9r9w9.svg").write_text("resto", encoding="utf-8")
-        (out / "banco_svg" / "nota.txt").write_text("no tocar", encoding="utf-8")
-        (out / ".tmp-abc.part").write_text("resto", encoding="utf-8")
+        if sembrar_restos:
+            (out / "banco_svg").mkdir(parents=True)
+            (out / "banco_svg" / "viejo_p9r9w9.svg").write_text("resto", encoding="utf-8")
+            (out / "banco_svg" / "nota.txt").write_text("no tocar", encoding="utf-8")
+            (out / ".tmp-abc.part").write_text("resto", encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             rc = M.construir(args_construir(pdf, trans, out, **kw))
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, espera_rc)
         return out
 
     def test_construir_control_y_componer(self):
@@ -388,8 +485,20 @@ class TestExtremoAExtremo(unittest.TestCase):
             self.assertEqual([r["revision_manual"] for r in tabla], ["0", "1", "1", "0"])
             self.assertEqual(tabla[1]["confianza"], "")
             self.assertEqual(tabla[1]["motivo"], "una_palabra_revision_manual")
+            # H10: la palabra suelta excluida trae su id estable para revisarla.
+            self.assertRegex(tabla[1]["ids_candidatos"], r"^p1r2w1-[0-9a-f]{10}$")
+            self.assertRegex(tabla[2]["ids_candidatos"], r"^p1r3w1-[0-9a-f]{10}$")
+            self.assertEqual([r["en_banco"] for r in tabla], ["2", "0", "0", "2"])
             B = M.cargar_banco(out / "banco.json")
             self.assertEqual(sorted(B["palabras"]), ["casa", "grande", "hola", "mundo"])
+            for variantes in B["palabras"].values():
+                for v in variantes:
+                    self.assertTrue(v["aprobada"])
+                    self.assertEqual(v["aprobacion"], "puerta")
+                    self.assertGreater(v["xh_renglon"], 0)          # H9
+                    self.assertGreater(v["xh_normalizada"], 0)
+                    self.assertIn(v["id"], tabla[0]["ids_candidatos"] + ";" + tabla[3]["ids_candidatos"])
+            self.assertFalse([n for n in os.listdir(out) if n.startswith(".tmp-banco")])
             svgs = sorted(p.name for p in (out / "banco_svg").glob("*.svg"))
             self.assertEqual(len(svgs), 4)
             self.assertNotIn("viejo_p9r9w9.svg", svgs)               # resto limpiado
@@ -441,18 +550,153 @@ class TestExtremoAExtremo(unittest.TestCase):
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(len(paths(frase)), 2)
+            # H8 por CLI: aprobar solo el id de "volumen" deja solo esa palabra.
+            tabla = self._tabla(out)
+            id_volumen = tabla[1]["ids_candidatos"]
+            aprobados = Path(tmp) / "aprobados.txt"
+            aprobados.write_text(f"# revisado a ojo\n{id_volumen}\n", encoding="utf-8")
+            r = subprocess.run([sys.executable, str(_RUTA), "construir", str(pdf),
+                                "--trans", str(trans), "--out", str(out), "--dpi", "300",
+                                "--pag-rejilla", "0", "--aprobados", str(aprobados)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(sorted(M.cargar_banco(out / "banco.json")["palabras"]), ["volumen"])
+            r = subprocess.run([sys.executable, str(_RUTA), "componer", "volumen",
+                                "--banco", str(out / "banco.json"), "--out", str(frase),
+                                "--aprobar", id_volumen],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual([p.get("data-id") for p in paths(frase)], [id_volumen])
 
-    def test_permitir_una_palabra_tras_revision(self):
+    def test_aprobar_ids_estables_una_palabra_y_lista_estricta(self):
+        """H8/H10: sin lista no entra la suelta; con lista solo esos ids."""
         with tempfile.TemporaryDirectory() as tmp:
-            out = self._construir(tmp, permitir_una_palabra=True)
-            with open(out / "tabla.csv", encoding="utf-8") as f:
-                tabla = list(csv.DictReader(f))
+            out_a = self._construir(Path(tmp) / "a")
+            out_b = self._construir(Path(tmp) / "b")
+            tabla_a, tabla_b = self._tabla(out_a), self._tabla(out_b)
+            ids_a = [r["ids_candidatos"] for r in tabla_a]
+            self.assertEqual(ids_a, [r["ids_candidatos"] for r in tabla_b])   # estables
+            id_volumen, id_titulo = tabla_a[1]["ids_candidatos"], tabla_a[2]["ids_candidatos"]
+            # Aprobar solo "volumen": entra ella y nada mas (lista estricta).
+            self._reconstruir(Path(tmp) / "a", out_a, aprobar=[id_volumen])
+            tabla = self._tabla(out_a)
+            self.assertEqual([r["pasa"] for r in tabla], ["0", "1", "0", "0"])
+            self.assertEqual(tabla[0]["motivo"], "sin_ids_aprobados")
+            self.assertEqual(tabla[1]["motivo"], "una_palabra_aprobada_manual")
+            self.assertEqual(tabla[1]["revision_manual"], "0")
+            self.assertEqual(tabla[1]["ids_aprobados"], id_volumen)
+            self.assertEqual(tabla[2]["motivo"], "una_palabra_revision_manual")
+            B = M.cargar_banco(out_a / "banco.json")
+            self.assertEqual(sorted(B["palabras"]), ["volumen"])
+            v = B["palabras"]["volumen"][0]
+            self.assertEqual((v["id"], v["aprobada"], v["aprobacion"]), (id_volumen, True, "manual"))
+            # Aprobar todos los candidatos: entra todo, todo manual.
+            todos = [i for fila in ids_a for i in fila.split(";") if i]
+            self._reconstruir(Path(tmp) / "a", out_a, aprobar=todos)
+            tabla = self._tabla(out_a)
             self.assertEqual([r["pasa"] for r in tabla], ["1", "1", "1", "1"])
-            self.assertEqual(tabla[1]["motivo"], "una_palabra_manual")
-            B = M.cargar_banco(out / "banco.json")
-            self.assertIn("volumen", B["palabras"])
-            self.assertIn("titulo", B["palabras"])
+            B = M.cargar_banco(out_a / "banco.json")
+            self.assertEqual(sorted(B["palabras"]),
+                             ["casa", "grande", "hola", "mundo", "titulo", "volumen"])
+            self.assertTrue(all(v["aprobacion"] == "manual"
+                                for vs in B["palabras"].values() for v in vs))
+            self.assertNotEqual(id_volumen, id_titulo)
+            # La aprobacion en bloque ya no existe y no toca el banco.
+            antes = (out_a / "banco.json").read_bytes()
+            self._reconstruir(Path(tmp) / "a", out_a, espera_rc=2, permitir_una_palabra=True)
+            self.assertEqual((out_a / "banco.json").read_bytes(), antes)
 
+    def test_banco_vacio_no_reemplaza_el_bueno(self):
+        """H11: resultado vacio -> diagnosticos si, banco anterior intacto."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._construir(tmp)
+            banco_antes = (out / "banco.json").read_bytes()
+            svg_antes = {p.name: p.read_bytes() for p in (out / "banco_svg").iterdir()}
+            self.assertTrue(svg_antes)
+            # Ningun id aprobado coincide: banco nuevo vacio.
+            self._reconstruir(tmp, out, espera_rc=2, aprobar=["p9r9w9-0000000000"])
+            self.assertEqual((out / "banco.json").read_bytes(), banco_antes)
+            self.assertEqual({p.name: p.read_bytes() for p in (out / "banco_svg").iterdir()}, svg_antes)
+            self.assertFalse([n for n in os.listdir(out) if n.startswith(".tmp-banco")])
+            tabla = self._tabla(out)                       # diagnostico actualizado
+            self.assertEqual([r["en_banco"] for r in tabla], ["0", "0", "0", "0"])
+            self.assertEqual(tabla[0]["motivo"], "sin_ids_aprobados")
+            self.assertTrue(tabla[1]["ids_candidatos"])    # id para revisar sigue ahi
+            # Sin banco anterior tampoco se crea uno vacio.
+            out2 = self._construir(Path(tmp) / "nuevo", espera_rc=2, sembrar_restos=False, aprobar=["p9r9w9-0000000000"])
+            self.assertFalse((out2 / "banco.json").exists())
+            self.assertFalse((out2 / "banco_svg").exists())
+            self.assertTrue((out2 / "tabla.csv").exists())
+
+    def test_intercambio_fallido_restaura_el_banco_anterior(self):
+        """H11: si el swap temporal falla, banco y banco_svg/ quedan como estaban."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "salida"
+            (out / "banco_svg").mkdir(parents=True)
+            (out / "banco.json").write_text('{"anterior": true}', encoding="utf-8")
+            (out / "banco_svg" / "viejo.svg").write_text("viejo", encoding="utf-8")
+            nuevo = banco({"hola": [variante("nuevo", aprobada=True, aprobacion="manual")]})
+            real_replace = os.replace
+
+            def falla_en_banco(src, dst):
+                if str(dst).endswith("banco.json"):
+                    raise OSError("boom")
+                return real_replace(src, dst)
+
+            with mock.patch.object(M.os, "replace", side_effect=falla_en_banco):
+                with self.assertRaises(OSError):
+                    M._intercambiar_banco(out, nuevo, [("hola_nuevo.svg", M.svg_palabra(nuevo["palabras"]["hola"][0]))])
+            self.assertEqual((out / "banco.json").read_text(encoding="utf-8"), '{"anterior": true}')
+            self.assertEqual([p.name for p in (out / "banco_svg").iterdir()], ["viejo.svg"])
+            self.assertFalse([n for n in os.listdir(out) if n.startswith(".tmp-banco")])
+
+    def test_hoja_con_zoom_se_normaliza_por_hoja(self):
+        """H9 extremo a extremo: hoja 2 al doble, misma escala normalizada."""
+        def hoja(escala):
+            img = np.full((900, 1500, 3), 255, np.uint8)
+
+            def palabra(x, y, w, h):
+                xx = x
+                while xx + 6 * escala <= x + w:
+                    img[y:y + h, xx:xx + 6 * escala] = 0
+                    xx += 14 * escala
+
+            palabra(100, 80, 138 * escala, 40 * escala)
+            palabra(100 + 178 * escala, 80, 220 * escala, 40 * escala)       # hola mundo
+            palabra(100, 80 + 160 * escala, 140 * escala, 40 * escala)
+            palabra(100 + 180 * escala, 80 + 160 * escala, 200 * escala, 40 * escala)  # casa grande
+            return img
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "hojas.pdf"
+            doc = pymupdf.open()
+            for escala in (1, 2):
+                ok, png = cv2.imencode(".png", hoja(escala))
+                self.assertTrue(ok)
+                pagina = doc.new_page(width=1500 * 72 / 300, height=900 * 72 / 300)
+                pagina.insert_image(pagina.rect, stream=png.tobytes())
+            doc.save(pdf)
+            doc.close()
+            trans = Path(tmp) / "trans.json"
+            trans.write_text(json.dumps({"1": ["hola mundo", "casa grande"],
+                                         "2": ["hola mundo", "casa grande"]}), encoding="utf-8")
+            out = Path(tmp) / "salida"
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc = M.construir(args_construir(pdf, trans, out, debug=False, control=False))
+            self.assertEqual(rc, 0)
+            B = M.cargar_banco(out / "banco.json")
+            self.assertAlmostEqual(B["escala"]["xh_hoja"]["2"] / B["escala"]["xh_hoja"]["1"], 2.0, delta=0.15)
+            for tok in ("hola", "mundo", "casa", "grande"):
+                vs = sorted(B["palabras"][tok], key=lambda v: v["pagina"])
+                self.assertEqual(len(vs), 2, tok)
+                self.assertAlmostEqual(vs[1]["escala_hoja"] / vs[0]["escala_hoja"], 2.0, delta=0.15)
+                # La altura x normalizada coincide pese al zoom de la hoja 2.
+                self.assertAlmostEqual(vs[0]["xh_normalizada"], vs[1]["xh_normalizada"], delta=3.0)
+            # Gaps y pitches tambien en escala de documento, no duplicados.
+            self.assertTrue(B["stats"]["gaps"])
+            self.assertLess(max(B["stats"]["gaps"]), 90)
+            self.assertTrue(B["stats"]["pitches"])
+            self.assertLess(max(B["stats"]["pitches"]), 300)
 
 if __name__ == "__main__":
     unittest.main()

@@ -270,16 +270,19 @@ MIT.
   revisar el debug de confianza baja. La puerta solo vale con texto conocido.
 - Título hoja 6 ya entra por rescate de margen (hoja 6: 10/16, control 13/18);
   trazo vectorizado fino. Validación final de Claude pendiente antes de main.
-- H1-H7 aplicados (2026-12-24, detalle en `docs/humanizador-experimental.md`):
-  renglón de una palabra excluido para revisión manual salvo
-  `--permitir-una-palabra` tras verlo en el debug; rescate de margen con
-  confianza mínima 0.20 (`--rescate-conf-min`); palabra sin contornos fuera y
-  banco validado al cargar; compositor normalizado por altura x y dpi
-  (`--dpi-salida`, `--altura-x`); escrituras atómicas y limpieza de
-  `banco_svg/`; SVG con colores/números validados y atributos escapados;
-  pruebas sintéticas en `tests/test_manuscrito.py`. El conteo en escaneos
-  reales no se re-midió en este cambio y el de una palabra puede bajar el
-  total por defecto hasta revisarlo a mano.
+- H1-H11 aplicados (2026-12-24, detalle en `docs/humanizador-experimental.md`):
+  renglón de una palabra excluido para revisión manual; cada candidato tiene
+  id estable en `tabla.csv`/debug y la palabra suelta solo entra aprobando ese
+  id (`--aprobados`/`--aprobar`; con lista, solo esos ids entran y se usan);
+  rescate de margen con confianza mínima 0.20 (`--rescate-conf-min`); palabra
+  sin contornos fuera y banco validado al cargar; compositor normalizado por
+  altura x de renglón corregida por escala de hoja y dpi (`--dpi-salida`,
+  `--altura-x`); banco preparado en temporal e intercambiado solo si no está
+  vacío, sin reemplazar un banco bueno; escrituras atómicas; SVG con
+  colores/números validados y atributos escapados; 32 pruebas sintéticas en
+  `tests/test_manuscrito.py`. El conteo en escaneos reales no se re-midió en
+  estos cambios y el de una palabra puede bajar el total por defecto hasta
+  aprobar su id a mano.
 - Pendiente: hojas par/impar del usuario, su juicio de parecido, conectar el
   banco y el extractor de estructura al G-code, captura táctil para orden de
   trazos.

@@ -18,14 +18,23 @@ tabla.csv (por renglon), cortes.csv (por corte), y debug_pN.jpg con --debug (rev
 
 La puerta solo es fiable con texto conocido. Un renglon de una sola palabra no tiene cortes que
 aporten evidencia (su confianza seria 1 por construccion): queda excluido y marcado para revision
-manual salvo que se pase --permitir-una-palabra tras revisarlo a ojo. El rescate de margen exige
-ademas una confianza minima (--rescate-conf-min, 0.20 por defecto). Al componer, cada variante se
-normaliza a la altura x mediana del banco llevada al dpi de salida (--dpi-salida, 300 por defecto;
---altura-x lo fija a mano), para no mezclar tamanos en pixeles crudos de titulos y prosa ni depender
-del dpi al que se construyo el banco. El banco se valida al cargarlo y todas las salidas se escriben
-de forma atomica (temporal en el mismo directorio + os.replace).
+manual. Cada palabra candidata recibe un id estable (pagina/renglon/posicion + huella de palabra y
+caja) en tabla.csv y en el debug; una palabra suelta solo entra si ese id exacto se aprueba a mano
+con --aprobados/--aprobar. Si se pasa una lista de aprobados al construir, solo esos ids entran al
+banco (tambien en renglones de varias palabras); al componer, --aprobados/--aprobar limita el uso a
+esos ids y una variante marcada aprobada=false nunca se usa. El rescate de margen exige ademas una
+confianza minima (--rescate-conf-min, 0.20 por defecto).
+
+Al componer, cada variante se normaliza por la altura x de su renglon corregida por la escala de
+su hoja (mediana de alturas x de la hoja frente a la del documento), no por la altura x ruidosa de
+la palabra suelta; bancos viejos sin esos campos caen a x_height. El objetivo es la mediana del
+banco llevada al dpi de salida (--dpi-salida, 300 por defecto; --altura-x lo fija a mano), para no
+mezclar tamanos en pixeles crudos de titulos y prosa ni depender del dpi de escaneo. El banco se
+valida al cargarlo, se prepara en un directorio temporal y solo se intercambia si el resultado no
+esta vacio: una construccion vacia actualiza los diagnosticos pero no reemplaza un banco bueno ni
+su banco_svg/. Las demas salidas se escriben de forma atomica (temporal + os.replace).
 """
-import argparse, csv, html, io, json, math, os, random, re, sys, tempfile, unicodedata
+import argparse, csv, hashlib, html, io, json, math, os, random, re, shutil, sys, tempfile, unicodedata
 from contextlib import contextmanager
 import cv2, numpy as np
 try:
@@ -94,6 +103,60 @@ def escribir_atomico(ruta, datos):
         datos = datos.encode("utf-8")
     with _temporal(ruta) as f:
         f.write(datos)
+
+
+def id_candidato(pagina, renglon, pos, token, bbox, dpi):
+    """Id estable de una palabra candidata, para revisarla y aprobarla a mano.
+
+    Lleva pagina/renglon/posicion legibles y una huella corta de la palabra
+    normalizada y su caja en pulgadas (bbox en px / dpi). Reejecutar la misma
+    construccion da el mismo id; si la palabra o su caja cambian, el id cambia
+    y una aprobacion vieja no se aplica por accidente a otra palabra."""
+    if not _es_numero(dpi) or dpi <= 0:
+        raise ValueError(f"dpi no positivo para el id candidato: {dpi!r}")
+    caja = [round(_num(v, "bbox") / float(dpi), 3) for v in bbox]
+    if len(caja) != 4:
+        raise ValueError(f"bbox de candidato invalida: {bbox!r}")
+    huella = hashlib.sha1(json.dumps([int(pagina), norm(str(token)), caja],
+                                      ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()[:10]
+    return f"p{int(pagina)}r{int(renglon)}w{int(pos)}-{huella}"
+
+
+def cargar_aprobados(path=None, ids=None):
+    """Ids aprobados a mano, o None si no se paso ninguna lista.
+
+    Archivo: un id por linea (se aceptan comas/punto y coma y comentarios con
+    #) o JSON (lista, u objeto con clave 'aprobados'). `ids` son los --aprobar
+    repetidos de la CLI. Devolver None (sin lista) no es lo mismo que una lista
+    vacia: sin lista entran los renglones que pasan la puerta (nunca una
+    palabra suelta); con lista, solo entran/se usan los ids listados."""
+    if path is None and not ids:
+        return None
+    out = set()
+    if path is not None:
+        with open(path, encoding="utf-8") as f:
+            texto = f.read()
+        limpio = texto.strip()
+        if limpio.startswith(("[", "{")):
+            datos = json.loads(limpio)
+            if isinstance(datos, dict):
+                datos = datos.get("aprobados")
+            if not isinstance(datos, list):
+                raise ValueError("aprobados JSON: se espera una lista o {'aprobados': [...]}")
+            out.update(datos)
+        else:
+            for linea in texto.splitlines():
+                out.update(re.split(r"[\s,;]+", linea.split("#", 1)[0].strip()))
+    out.update(ids or [])
+    out.discard("")
+    for v in out:
+        if not isinstance(v, str) or not v or any(ch.isspace() for ch in v):
+            raise ValueError(f"id aprobado invalido: {v!r}")
+    return out
+
+
+def _aprobados_de_args(a):
+    return cargar_aprobados(getattr(a, "aprobados", None), getattr(a, "aprobar", None))
 
 
 # ---------- 1) PDF -> pixeles, quitar rejilla cian, segmentar tinta ----------
@@ -372,13 +435,14 @@ def asignar(g, xcortes):
 
 
 def palabras(ids, st, lab, toks, alineada=True, conf_min=CONF_MIN, max_rms=MAX_RMS, max_z=MAX_Z, ref=None, max_esc=0.0,
-             permitir_una_palabra=False, rescate_conf_min=RESCATE_CONF_MIN):
+             una_palabra_aprobada=False, rescate_conf_min=RESCATE_CONF_MIN):
     """Devuelve (geometria, x de cortes propuestos, meta). meta['pasa'] solo si la segmentacion es creible.
 
     Una sola palabra: no hay cortes, el ancho encaja por construccion (la escala sale del propio
     renglon) y la confianza seria 1 sin evidencia alguna. Queda excluida con
-    motivo='una_palabra_revision_manual' y conf='' salvo permitir_una_palabra=True, que significa
-    que una persona ya la reviso a ojo en el debug; ni asi se le inventa una confianza."""
+    motivo='una_palabra_revision_manual' y conf='' salvo una_palabra_aprobada=True, que significa
+    que una persona aprobo a mano el id estable exacto de esa palabra tras verla en el debug;
+    ni asi se le inventa una confianza. No hay aprobacion en bloque de palabras sueltas."""
     if not _es_numero(rescate_conf_min) or not 0 <= rescate_conf_min <= 1:
         raise ValueError(f"rescate_conf_min fuera de [0, 1]: {rescate_conf_min!r}")
     g = analizar(ids, st, lab)
@@ -401,7 +465,7 @@ def palabras(ids, st, lab, toks, alineada=True, conf_min=CONF_MIN, max_rms=MAX_R
     peor = float(np.abs(r["z"]).max())
     amb = hueco_ambiguo(r, menor or 0.0, max_z)
     meta.update(guiadas=n, conf="" if conf is None else round(conf, 2), cortes=cortes,
-                revision_manual=int(una and not permitir_una_palabra),
+                revision_manual=int(una and not una_palabra_aprobada),
                 ambiguo=round(amb, 2) if amb else "",
                 min_hueco="" if menor is None else round(menor, 2), max_grosor=round(grosor, 2), peor_z=round(peor, 2),
                 rms_z=round(float(np.sqrt((r["z"] ** 2).mean())), 2))
@@ -418,7 +482,7 @@ def palabras(ids, st, lab, toks, alineada=True, conf_min=CONF_MIN, max_rms=MAX_R
         fallos.append("corte_grueso")
     if meta["rms_z"] > RMS_DUDOSO and amb:
         fallos.append("hueco_sobrante")
-    if una and not permitir_una_palabra:
+    if una and not una_palabra_aprobada:
         fallos.append("una_palabra_revision_manual")
     elif conf is not None and conf < conf_min:
         fallos.append("margen")
@@ -431,8 +495,8 @@ def palabras(ids, st, lab, toks, alineada=True, conf_min=CONF_MIN, max_rms=MAX_R
         # es bajo porque la alternativa usa huecos entre letras casi igual de grandes. Pero con
         # conf por debajo de rescate_conf_min la alternativa casi empata: no se rescata.
         fallos, meta["motivo"] = [], "margen_rescatado"
-    if una and permitir_una_palabra and not fallos:
-        meta["motivo"] = "una_palabra_manual"
+    if una and una_palabra_aprobada and not fallos:
+        meta["motivo"] = "una_palabra_aprobada_manual"
     meta.update(motivo=meta["motivo"] or "+".join(fallos), pasa=int(not fallos))
     return g, [c["x"] for c in cortes], meta
 
@@ -584,6 +648,21 @@ def validar_banco(B):
             _color(v.get("color"), f"{donde} color")
             if v.get("tinta") not in ("azul", "negra"):
                 raise ValueError(f"{donde}: tinta invalida: {v.get('tinta')!r}")
+            if "aprobada" in v and not isinstance(v["aprobada"], bool):
+                raise ValueError(f"{donde}: aprobada no es booleano: {v['aprobada']!r}")
+            if "aprobacion" in v and v["aprobacion"] not in ("manual", "puerta"):
+                raise ValueError(f"{donde}: aprobacion invalida: {v['aprobacion']!r}")
+            # Escala renglon/hoja (H9): opcionales en bancos viejos, pero si
+            # vienen deben ser numeros positivos utilizables para normalizar.
+            for campo in ("xh_renglon", "xh_hoja", "xh_documento", "xh_normalizada", "escala_hoja"):
+                if campo in v and (not _es_numero(v[campo]) or not 0 < v[campo] <= 100000):
+                    raise ValueError(f"{donde}: {campo} invalido: {v[campo]!r}")
+            for campo in ("pagina", "renglon", "pos"):
+                if campo in v and (not isinstance(v[campo], int) or isinstance(v[campo], bool) or v[campo] < 1):
+                    raise ValueError(f"{donde}: {campo} invalido: {v[campo]!r}")
+            if "bbox" in v and (not isinstance(v["bbox"], list) or len(v["bbox"]) != 4
+                                or not all(_es_numero(x) and abs(x) <= 1e6 for x in v["bbox"])):
+                raise ValueError(f"{donde}: bbox invalida: {v['bbox']!r}")
             d_path(v.get("contornos"))                    # contornos no vacios, puntos numericos
             for c in v["contornos"]:
                 for x, y in c:
@@ -606,23 +685,141 @@ def cargar_banco(path):
         return validar_banco(json.load(f))
 
 
-def escala_documento(a, tr):
-    """Mediana de (px por unidad de ancho / altura x) en todos los renglones de 2+ palabras."""
-    v = []
+def xh_efectiva(v):
+    """Altura x con la que se normaliza una variante (H9).
+
+    Se usa la del renglon corregida por la escala de la hoja
+    (xh_normalizada = xh_renglon * xh_documento / xh_hoja): todas las
+    palabras de un renglon comparten escala, asi se conserva su tamano
+    relativo y un titulo grande se lleva al tamano de la prosa sin que el
+    ruido de la altura x de una palabra suelta (ascendentes, tildes) la
+    encoja o agrande. Una hoja escaneada con zoom queda corregida por su
+    mediana frente a la del documento. Bancos viejos sin estos campos
+    caen a la x_height de la palabra."""
+    if _es_numero(v.get("xh_normalizada")) and v["xh_normalizada"] > 0:
+        return float(v["xh_normalizada"])
+    if all(_es_numero(v.get(c)) and v[c] > 0 for c in ("xh_renglon", "xh_hoja", "xh_documento")):
+        return float(v["xh_renglon"] * v["xh_documento"] / v["xh_hoja"])
+    if _es_numero(v.get("xh_renglon")) and v["xh_renglon"] > 0:
+        return float(v["xh_renglon"])
+    return float(v["x_height"])
+
+
+def variantes_usables(B, aprobados=None):
+    """Variantes que el compositor puede usar: {palabra: [variantes]}.
+
+    Una variante marcada aprobada=false nunca se usa. Si se pasa una lista
+    de ids aprobados a mano, solo esos ids se usan. Sin lista, una variante
+    vieja sin campo 'aprobada' se trata como usable (banco anterior a H8);
+    las construidas ahora siempre llevan aprobada/aprobacion."""
+    out = {}
+    for tok, variantes in B["palabras"].items():
+        usables = [v for v in variantes
+                   if v.get("aprobada") is not False
+                   and (aprobados is None or v["id"] in aprobados)]
+        if usables:
+            out[tok] = usables
+    return out
+
+
+def escalas_documento(a, tr):
+    """Escalas del documento en una pasada previa.
+
+    Devuelve (ref, xh_hoja, xh_documento): ref es la mediana de (px por
+    unidad de ancho / altura x) en renglones de 2+ palabras (puerta de
+    escala); xh_hoja[pg] es la mediana de alturas x de renglones detectados
+    en la hoja y xh_documento la mediana de esas medianas (una hoja con
+    muchos renglones no domina). Con eso, escala_hoja = xh_hoja/xh_documento
+    corrige una hoja escaneada con otro zoom."""
+    v, xh_hoja = [], {}
     for pg, rgb in paginas(a.pdf, a.dpi):
         m, _, _ = segmentar(rgb, pg <= a.pag_rejilla, a.umbral, a.tinta)
         lab, st, lins = renglones(m, a.dpi)
-        for (_, _, ids), toks in zip(lins, tr.get(pg, [])):
+        alturas = []
+        for (_, _, ids), toks in zip(lins, tr.get(pg, []) + [[]] * len(lins)):
+            g = analizar(ids, st, lab)
+            alturas.append(float(g["H"]))
             if len(toks) >= 2:
-                g = analizar(ids, st, lab)
                 r = alinear(g, toks)
                 if r is not None:
                     v.append(r["esc"] / g["H"])
-    return float(np.median(v)) if v else None
+        if alturas:
+            xh_hoja[pg] = float(np.median(alturas))
+    xh_documento = float(np.median(list(xh_hoja.values()))) if xh_hoja else None
+    return (float(np.median(v)) if v else None), xh_hoja, xh_documento
+
+
+def escala_documento(a, tr):
+    """Mediana de (px por unidad de ancho / altura x) en todos los renglones de 2+ palabras."""
+    return escalas_documento(a, tr)[0]
+
+
+def _intercambiar_banco(out, banco_dict, svgs):
+    """Prepara banco.json + banco_svg/ en temporal y los intercambia (H11).
+
+    Devuelve False sin tocar el banco anterior si el resultado esta vacio:
+    una construccion que no acepta ninguna palabra (o una lista de aprobados
+    que no coincide con ningun id) nunca reemplaza un banco bueno por uno
+    vacio ni borra su banco_svg/. Si el resultado no esta vacio, se valida el
+    banco temporal antes del intercambio; banco_svg/ se cambia por renombre
+    de directorio (conservando archivos que no sean .svg) y banco.json al
+    final, con vuelta atras si algo falla a mitad."""
+    palabras = banco_dict.get("palabras") or {}
+    total = sum(len(vs) for vs in palabras.values()) if isinstance(palabras, dict) else 0
+    if not total:
+        return False
+    if len(svgs) != total:
+        raise ValueError(f"banco temporal inconsistente: {total} variantes y {len(svgs)} SVG")
+    os.makedirs(out, exist_ok=True)
+    destino_svg = os.path.join(out, "banco_svg")
+    if os.path.exists(destino_svg) and not os.path.isdir(destino_svg):
+        raise ValueError(f"{destino_svg} existe y no es un directorio; no se toca el banco anterior")
+    staging = tempfile.mkdtemp(dir=out, prefix=".tmp-banco-")
+    backup = None
+    try:
+        staged_svg = os.path.join(staging, "banco_svg")
+        os.makedirs(staged_svg)
+        for nombre, svg in svgs:
+            with open(os.path.join(staged_svg, nombre), "w", encoding="utf-8") as f:
+                f.write(svg)
+        staged_json = os.path.join(staging, "banco.json")
+        with open(staged_json, "w", encoding="utf-8") as f:
+            f.write(json.dumps(banco_dict, ensure_ascii=False))
+        cargar_banco(staged_json)                       # no se intercambia un banco invalido
+        if os.path.isdir(destino_svg):
+            for nombre in os.listdir(destino_svg):
+                ruta = os.path.join(destino_svg, nombre)
+                if os.path.isfile(ruta) and not nombre.endswith(".svg") \
+                        and not (nombre.startswith(".tmp-") and nombre.endswith(".part")):
+                    shutil.copy2(ruta, os.path.join(staged_svg, nombre))
+        try:
+            if os.path.isdir(destino_svg):
+                backup = tempfile.mkdtemp(dir=out, prefix=".tmp-banco-viejo-")
+                os.rmdir(backup)
+                os.replace(destino_svg, backup)
+            os.replace(staged_svg, destino_svg)
+            os.replace(staged_json, os.path.join(out, "banco.json"))
+        except BaseException:
+            # Vuelta atras: el banco.json anterior sigue intacto (se reemplaza
+            # al final); se restaura tambien su banco_svg/.
+            if backup is not None and os.path.isdir(backup):
+                if os.path.isdir(destino_svg):
+                    shutil.rmtree(destino_svg)
+                os.replace(backup, destino_svg)
+                backup = None
+            raise
+        for nombre in os.listdir(out):
+            ruta = os.path.join(out, nombre)
+            if os.path.isfile(ruta) and nombre.startswith(".tmp-") and nombre.endswith(".part"):
+                os.unlink(ruta)                           # resto de una escritura interrumpida
+        return True
+    finally:
+        if backup is not None and os.path.isdir(backup):
+            shutil.rmtree(backup, ignore_errors=True)
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def construir(a):
-    permitir_una = bool(getattr(a, "permitir_una_palabra", False))
     rescate_conf = getattr(a, "rescate_conf_min", RESCATE_CONF_MIN)
     if not _es_numero(rescate_conf) or not 0 <= rescate_conf <= 1:
         print(f"--rescate-conf-min fuera de [0, 1]: {rescate_conf!r}", file=sys.stderr)
@@ -630,11 +827,21 @@ def construir(a):
     if not _es_numero(a.dpi) or a.dpi <= 0:
         print(f"--dpi no positivo: {a.dpi!r}", file=sys.stderr)
         return 2
-    os.makedirs(f"{a.out}/banco_svg", exist_ok=True)
-    tr = cargar_trans(a.trans)
+    if getattr(a, "permitir_una_palabra", False):
+        print("--permitir-una-palabra ya no aprueba en bloque: revisa el id estable de cada "
+              "palabra suelta en tabla.csv/debug y apruebalo con --aprobados/--aprobar", file=sys.stderr)
+        return 2
+    try:
+        aprobados = _aprobados_de_args(a)
+        tr = cargar_trans(a.trans)
+    except (OSError, ValueError) as e:
+        print(f"No se construye: {e}", file=sys.stderr)
+        return 2
+    os.makedirs(a.out, exist_ok=True)
     filas, cortes_csv, banco, control, svgs = [], [], {}, [], []
+    ids_vistos = set()
     S = dict(gaps=[], tilts=[], resid=[], pitches=[])
-    ref = escala_documento(a, tr)
+    ref, xh_hoja, xh_documento = escalas_documento(a, tr)
     for pg, rgb in paginas(a.pdf, a.dpi):
         m, gg, t = segmentar(rgb, pg <= a.pag_rejilla, a.umbral, a.tinta)
         lab, st, lins = renglones(m, a.dpi)
@@ -646,33 +853,75 @@ def construir(a):
         for r, (y0, y1, ids) in enumerate(lins, 1):
             toks = real[r - 1] if r <= len(real) else []
             g, xc, meta = palabras(ids, st, lab, toks, bool(alin), a.conf_min, a.max_rms, a.max_ancho, ref, a.max_escala,
-                                   permitir_una, rescate_conf)
+                                   False, rescate_conf)
             if a.control and toks:                                        # pagina_alineada=True: peor caso
                 otros = [t for p in sorted(tr) for t in tr[p]]
                 for tipo, falso in [("correcto", toks)] + textos_falsos(toks, otros):
+                    # El control mide la puerta sin aprobaciones manuales: un
+                    # texto falso de una palabra nunca pasa por estar aprobado.
                     mf = palabras(ids, st, lab, falso, True, a.conf_min, a.max_rms, a.max_ancho, ref, a.max_escala,
-                                  permitir_una, rescate_conf)[2]
+                                  False, rescate_conf)[2]
                     control.append([pg, r, tipo, len(falso), mf["pasa"], mf["conf"], mf["rms_z"], mf["peor_z"],
                                     mf["ambiguo"], mf["escala"], mf["motivo"], " ".join(falso)])
-            pasa = int(meta["pasa"] and (alin or not a.exigir_alineacion))
             idx = asignar(g, xc)
-            ws = [vectorizar(rgb, gg, lab, g, idx == i, t) for i in range(len(xc) + 1)] if pasa else []
-            if pasa and (not ws or None in ws):
+            # Ids estables de candidato (H10): tambien para la palabra suelta
+            # excluida, que es la que hay que revisar y aprobar por id (H8).
+            candidatos = []
+            if toks and (len(toks) == 1 or meta["cortes"]):
+                for i, tk in enumerate(toks):
+                    s = idx == i
+                    if s.any():
+                        caja = [int(g["xs"][s].min()), int(g["ys"][s].min()),
+                                int(g["xs"][s].max()) + 1, int(g["ys"][s].max()) + 1]
+                    else:
+                        caja = [int(g["xs"].min()), int(g["ys"].min()),
+                                int(g["xs"].max()) + 1, int(g["ys"].max()) + 1]
+                    candidatos.append(id_candidato(pg, r, i + 1, tk, caja, a.dpi))
+                ids_vistos.update(candidatos)
+            aprobados_linea = [c for c in candidatos if aprobados is not None and c in aprobados]
+            if len(toks) == 1 and aprobados_linea:
+                meta["revision_manual"] = 0
+                if meta["motivo"] == "una_palabra_revision_manual":
+                    # Solo faltaba la revision manual y ese id exacto ya se
+                    # aprobo a mano; cualquier otro fallo sigue excluyendo.
+                    meta.update(pasa=1, motivo="una_palabra_aprobada_manual")
+            pasa_puerta = int(meta["pasa"] and (alin or not a.exigir_alineacion))
+            if meta["pasa"] and not pasa_puerta:
+                meta["motivo"] = "pagina_desalineada"
+            ws = [vectorizar(rgb, gg, lab, g, idx == i, t) for i in range(len(xc) + 1)] if pasa_puerta else []
+            if pasa_puerta and (not ws or None in ws):
                 # Sin contornos no hay variante: el renglon entero queda fuera, no entra a medias.
-                pasa, ws, meta["motivo"] = 0, [], "palabra_sin_contornos"
-            det = len(toks) if pasa else 0
-            filas.append(dict(pagina=pg, renglon=r, detectadas=det, reales=len(toks), pasa=pasa, pagina_alineada=alin,
+                pasa_puerta, ws, meta["motivo"] = 0, [], "palabra_sin_contornos"
+            # Con lista de aprobados solo entran esos ids (H8), tambien en
+            # renglones de varias palabras; sin lista entra lo que pasa la
+            # puerta, y una palabra suelta solo si su id se aprobo (arriba).
+            if pasa_puerta and aprobados is not None:
+                entran = [i for i, c in enumerate(candidatos) if c in aprobados]
+            elif pasa_puerta:
+                entran = list(range(len(toks)))
+            else:
+                entran = []
+            if pasa_puerta and not entran:
+                meta["motivo"] = "sin_ids_aprobados"
+            elif entran and len(entran) < len(toks):
+                meta["motivo"] = "+".join(x for x in (meta["motivo"], "aprobacion_parcial") if x)
+            pasa = int(bool(entran))
+            det = len(entran)
+            filas.append(dict(pagina=pg, renglon=r, detectadas=det, en_banco=det, reales=len(toks), pasa=pasa,
+                              pagina_alineada=alin,
                               guiadas=meta["guiadas"], metodo=meta["metodo"], hueco_ambiguo_xh=meta["ambiguo"], escala_rel=meta["escala"],
                               confianza=meta["conf"], motivo=meta["motivo"], revision_manual=meta["revision_manual"],
+                              ids_candidatos=";".join(candidatos), ids_aprobados=";".join(aprobados_linea),
                               min_hueco_xh=meta["min_hueco"],
                               max_grosor=meta["max_grosor"], peor_ancho_sigma=meta["peor_z"], rms_ancho_sigma=meta["rms_z"],
                               texto=" ".join(toks)))
             for i, c in enumerate(meta["cortes"]):
                 cortes_csv.append([pg, r, i + 1, toks[i], toks[i + 1], c["tipo"], round(c["hueco"], 2),
-                                   round(c["grosor"], 2), round(min(c["margen"], 99), 2), c["x"] + g["off"] + g["x0"], pasa])
+                                   round(c["grosor"], 2), round(min(c["margen"], 99), 2), c["x"] + g["off"] + g["x0"], pasa_puerta])
             if not pasa:
                 print(f"[excluido] p{pg} r{r}: reales={len(toks)} conf={meta['conf']} rms={meta['rms_z']} "
-                      f"motivo={meta['motivo']}", file=sys.stderr)
+                      f"motivo={meta['motivo']}" + (f" id={candidatos[0]}" if meta["revision_manual"] and candidatos else ""),
+                      file=sys.stderr)
             if dbg is not None:
                 col = (0, 160, 0) if pasa else (220, 0, 0)
                 for i in range(len(xc) + 1):
@@ -683,30 +932,51 @@ def construir(a):
                     cv2.rectangle(dbg, (bx, by), (int(g["xs"][s].max()), int(g["ys"][s].max())), col, 2)
                     if (meta["cortes"] or pasa or meta["revision_manual"]) and i < len(toks):
                         cv2.putText(dbg, _ascii(toks[i]), (bx, by - 4), cv2.FONT_HERSHEY_SIMPLEX, .9, col, 2)
+                    if meta["revision_manual"] and i < len(candidatos):
+                        # El id a aprobar, visible junto a la palabra suelta.
+                        cv2.putText(dbg, candidatos[i], (bx, max(18, by - 34)),
+                                    cv2.FONT_HERSHEY_SIMPLEX, .55, col, 2)
                 for x in xc:                                      # linea de corte, con la inclinacion del renglon
                     p = [(int(x + g["off"] + g["x0"] - g["k"] * (y + g["y0"] - g["base"])), int(y + g["y0"]))
                          for y in (0, g["y1"] - g["y0"])]
                     cv2.line(dbg, p[0], p[1], (150, 0, 200), 2)
                 cv2.putText(dbg, str(r), (5, int((y0 + y1) / 2)), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (220, 0, 0), 3)
-            if not pasa:
+            if not entran:
                 continue
-            for i, (w, tk) in enumerate(zip(ws, toks)):
-                w.update(id=f"p{pg}r{r}w{i + 1}", pagina=pg, renglon=r, pos=i + 1)
+            xh_hoja_pg = float(xh_hoja.get(pg) or xh_documento or g["H"])
+            xh_doc = float(xh_documento or xh_hoja_pg)
+            escala_hoja = xh_hoja_pg / xh_doc if xh_doc else 1.0
+            for i in entran:
+                w, tk = ws[i], toks[i]
+                w.update(id=candidatos[i], pagina=pg, renglon=r, pos=i + 1,
+                         aprobada=True,
+                         aprobacion="manual" if aprobados is not None and candidatos[i] in aprobados else "puerta",
+                         xh_renglon=float(g["H"]), xh_hoja=xh_hoja_pg, xh_documento=xh_doc,
+                         escala_hoja=round(float(escala_hoja), 6),
+                         xh_normalizada=round(float(g["H"]) / escala_hoja, 4))
                 banco.setdefault(norm(tk), []).append(w)
                 nom = re.sub(r"\W", "_", norm(tk)) or "_"
-                # Se juntan y se escriben al final, atomico: si la construccion falla a mitad,
-                # el banco_svg anterior no queda mezclado con el nuevo.
+                # Se juntan y se intercambian al final en temporal (H11): si
+                # la construccion falla o queda vacia, el banco anterior no
+                # queda mezclado ni reemplazado.
                 svgs.append((f"{nom}_{w['id']}.svg", svg_palabra(w)))
-            S["gaps"] += [float(gp) for u, v in zip(ws, ws[1:]) if (gp := v["bbox"][0] - u["bbox"][2]) > 0]  # solo huecos medibles
-            ab = np.array([w["bbox"][1] + w["baseline"] for w in ws], float)
-            cx = np.array([(w["bbox"][0] + w["bbox"][2]) / 2 for w in ws], float)
-            if len(ws) >= 3:
+            # Stats en escala de documento: gaps/resid/pitches de una hoja con
+            # zoom se dividen por su escala_hoja (H9). Solo huecos entre
+            # palabras vecinas que entraron las dos.
+            for i, j in zip(entran, entran[1:]):
+                if j == i + 1:
+                    gp = ws[j]["bbox"][0] - ws[i]["bbox"][2]
+                    if gp > 0:
+                        S["gaps"].append(float(gp) / escala_hoja)
+            ab = np.array([ws[i]["bbox"][1] + ws[i]["baseline"] for i in entran], float)
+            cx = np.array([(ws[i]["bbox"][0] + ws[i]["bbox"][2]) / 2 for i in entran], float)
+            if len(entran) >= 3:
                 s, c = np.polyfit(cx, ab, 1)
                 S["tilts"].append(round(math.degrees(math.atan(s)), 3))
-                S["resid"] += np.round(ab - (s * cx + c), 2).tolist()
+                S["resid"] += np.round((ab - (s * cx + c)) / escala_hoja, 2).tolist()
             lb = float(np.median(ab))
             if prev and prev[0] == r - 1:
-                S["pitches"].append(round(lb - prev[1], 1))
+                S["pitches"].append(round((lb - prev[1]) / escala_hoja, 1))
             prev = (r, lb)
         for r in range(len(lins) + 1, len(real) + 1):
             filas.append(dict(pagina=pg, renglon=r, detectadas=0, reales=len(real[r - 1]), pasa=0, pagina_alineada=alin,
@@ -717,10 +987,16 @@ def construir(a):
                                    [cv2.IMWRITE_JPEG_QUALITY, 85])
             if ok:
                 escribir_atomico(f"{a.out}/debug_p{pg}.jpg", buf.tobytes())
-    # Todas las salidas atomicas (temporal + os.replace); banco_svg se limpia de restos al final.
+    if aprobados is not None:
+        desconocidos = sorted(aprobados - ids_vistos)
+        if desconocidos:
+            print(f"[aviso] ids aprobados que no coinciden con ningun candidato: {', '.join(desconocidos)}",
+                  file=sys.stderr)
+    # Diagnosticos primero (atomicos): tabla/cortes/control/debug muestran los
+    # ids candidatos aunque el banco quede vacio y no se intercambie (H11).
     buf = io.StringIO()
-    w = csv.DictWriter(buf, "pagina renglon detectadas reales pasa pagina_alineada guiadas metodo "
-                            "confianza motivo revision_manual min_hueco_xh hueco_ambiguo_xh max_grosor peor_ancho_sigma rms_ancho_sigma escala_rel texto".split(), restval="")
+    w = csv.DictWriter(buf, "pagina renglon detectadas en_banco reales pasa pagina_alineada guiadas metodo "
+                            "confianza motivo revision_manual ids_candidatos ids_aprobados min_hueco_xh hueco_ambiguo_xh max_grosor peor_ancho_sigma rms_ancho_sigma escala_rel texto".split(), restval="")
     w.writeheader()
     w.writerows(filas)
     escribir_atomico(f"{a.out}/tabla.csv", buf.getvalue())
@@ -729,24 +1005,6 @@ def construir(a):
     w.writerow("pagina renglon corte palabra_izq palabra_der tipo hueco_xh grosor_trazos margen x_px aceptado".split())
     w.writerows(cortes_csv)
     escribir_atomico(f"{a.out}/cortes.csv", buf.getvalue())
-    for nombre, svg in svgs:
-        escribir_atomico(f"{a.out}/banco_svg/{nombre}", svg)
-    escribir_atomico(f"{a.out}/banco.json",
-                     json.dumps(dict(dpi=a.dpi, stats=S, palabras=banco), ensure_ascii=False))
-    nuevos = {nombre for nombre, _ in svgs}
-    for carpeta in (a.out, f"{a.out}/banco_svg"):
-        for nombre in os.listdir(carpeta):
-            ruta = os.path.join(carpeta, nombre)
-            if not os.path.isfile(ruta):
-                continue
-            if nombre.startswith(".tmp-") and nombre.endswith(".part"):
-                os.unlink(ruta)                                   # resto de una escritura interrumpida
-            elif carpeta.endswith("banco_svg") and nombre.endswith(".svg") and nombre not in nuevos:
-                os.unlink(ruta)                                   # variante de una construccion anterior
-    nd, nr = sum(f["detectadas"] for f in filas), sum(f["reales"] for f in filas)
-    print(f"palabras aceptadas={nd} transcritas={nr} | renglones que pasan={sum(f['pasa'] for f in filas)}/{len(filas)} "
-          f"| palabras en banco={sum(map(len, banco.values()))} ({len(banco)} distintas)\n"
-          f"Salida: {a.out}/")
     if a.control:
         buf = io.StringIO()
         w = csv.writer(buf)
@@ -754,10 +1012,38 @@ def construir(a):
         w.writerows(control)
         escribir_atomico(f"{a.out}/control.csv", buf.getvalue())
         print("Control (aceptados / probados); en todo lo que no es 'correcto' se busca 0 "
-              "(un 'correcto' de una palabra tampoco pasa: revision manual):")
+              "(un 'correcto' de una palabra tampoco pasa sin aprobar su id):")
         for tipo in ("correcto", "otro_renglon", "orden_rotado", "falta_palabra", "sobra_palabra"):
             v = [c[4] for c in control if c[2] == tipo]
             print(f"  {tipo:14s} {sum(v)}/{len(v)}")
+    banco_dict = dict(dpi=a.dpi, stats=S, palabras=banco,
+                      escala=dict(xh_documento=xh_documento,
+                                  xh_hoja={str(pg): v for pg, v in sorted(xh_hoja.items())}))
+    try:
+        intercambiado = _intercambiar_banco(a.out, banco_dict, svgs)
+    except (OSError, ValueError) as e:
+        print(f"No se reemplaza el banco anterior: {e}", file=sys.stderr)
+        return 2
+    nd, nr = sum(f["en_banco"] for f in filas), sum(f["reales"] for f in filas)
+    if not intercambiado:
+        anterior = os.path.join(a.out, "banco.json")
+        if os.path.exists(anterior):
+            try:
+                cargar_banco(anterior)
+                detalle = "se conserva intacto el banco bueno anterior y su banco_svg/"
+            except (OSError, ValueError):
+                detalle = "el banco anterior tampoco es valido y no se toco"
+        else:
+            detalle = "no habia banco anterior y no se crea uno vacio"
+        print(f"[aviso] banco vacio: ninguna palabra entro ({nd}/{nr} transcritas); {detalle}. "
+              f"Revisa ids_candidatos en {a.out}/tabla.csv y aprueba ids con --aprobados/--aprobar.",
+              file=sys.stderr)
+        print(f"palabras en banco nuevo=0 transcritas={nr} | renglones que pasan={sum(f['pasa'] for f in filas)}/{len(filas)}\n"
+              f"Salida: {a.out}/ (diagnosticos actualizados, banco no reemplazado)")
+        return 2
+    print(f"palabras aceptadas={nd} transcritas={nr} | renglones que pasan={sum(f['pasa'] for f in filas)}/{len(filas)} "
+          f"| palabras en banco={sum(map(len, banco.values()))} ({len(banco)} distintas)\n"
+          f"Salida: {a.out}/")
     return 0
 
 
@@ -776,19 +1062,25 @@ def componer(a):
         return 2
     try:
         fondo = None if a.fondo == "none" else _color(a.fondo, "--fondo")
+        aprobados = _aprobados_de_args(a)
         B = cargar_banco(a.banco)
     except (OSError, ValueError) as e:
-        print(f"No se compone: banco invalido: {e}", file=sys.stderr)
+        print(f"No se compone: banco invalido o aprobados invalidos: {e}", file=sys.stderr)
         return 2
-    P = B["palabras"]
+    # Solo se usan variantes aprobadas/usables (H8): aprobada=false nunca, y
+    # con lista de ids solo esos ids. La cobertura se mide sobre eso, no
+    # sobre todo lo que haya en el archivo del banco.
+    P = variantes_usables(B, aprobados)
     S = B.get("stats") or {}
     toks = [norm(t) for t in a.frase.split()]
     esta = [t in P for t in toks]
     falta = sorted({t for t, e in zip(toks, esta) if not e})
+    sin_aprobar = sorted({t for t in falta if t in B["palabras"]})
     print(json.dumps(dict(palabras=len(toks), cubiertas=sum(esta), cobertura=round(sum(esta) / max(1, len(toks)), 3),
-                          faltan=falta), ensure_ascii=False))
+                          faltan=falta, sin_aprobar=sin_aprobar), ensure_ascii=False))
     if falta and not a.parcial:
-        print("No se compone: faltan palabras reales en el banco (no se inventan letras). --parcial las omite.", file=sys.stderr)
+        print("No se compone: faltan palabras reales aprobadas en el banco (no se inventan letras). "
+              "--parcial las omite.", file=sys.stderr)
         return 2
     toks = [t for t, e in zip(toks, esta) if e]
     if not toks:
@@ -796,20 +1088,23 @@ def componer(a):
     tin = a.tinta if a.tinta != "auto" else max(("azul", "negra"), key=lambda k: sum(any(v["tinta"] == k for v in P[t]) for t in toks))
     rng = random.Random(a.semilla)
     cand = lambda t: [v for v in P[t] if v["tinta"] == tin] or P[t]
-    # Normalizacion: altura x objetivo = mediana del banco llevada del dpi del banco al de
-    # salida (o --altura-x). Cada variante escala por objetivo/x_height, con tope, para que
-    # una palabra de titulo y una de prosa no se mezclen en pixeles crudos y el resultado no
-    # dependa del dpi al que se escaneo. gaps/pitches/resid tambien van del dpi del banco al
-    # de salida; la inclinacion no tiene unidades y no se toca.
+    # Normalizacion (H9): altura x objetivo = mediana de la altura x efectiva
+    # (renglon corregido por hoja; x_height en bancos viejos) de las variantes
+    # usables, llevada del dpi del banco al de salida (o --altura-x). Cada
+    # variante escala por objetivo/xh_efectiva, con tope, para que una palabra
+    # de titulo y una de prosa no se mezclen en pixeles crudos y el resultado
+    # no dependa del dpi ni del zoom de la hoja. gaps/pitches/resid ya vienen
+    # en escala de documento y solo van del dpi del banco al de salida; la
+    # inclinacion no tiene unidades y no se toca.
     factor_dpi = dpi_salida / B["dpi"]
-    xh_mediana = float(np.median([v["x_height"] for vs in P.values() for v in vs]))
+    xh_mediana = float(np.median([xh_efectiva(v) for vs in P.values() for v in vs]))
     objetivo = float(altura_x) if altura_x is not None else xh_mediana * factor_dpi
     tipica = objetivo / xh_mediana        # escala que recibe una palabra de altura x mediana
 
     def escala(v):
         # Tope relativo a la mediana, no absoluto: a 600 dpi la escala tipica ya es 0.5 y un
         # tope absoluto de 0.5 recortaria justo la normalizacion que se busca.
-        return float(tipica * np.clip(xh_mediana / v["x_height"], ESCALA_MIN, ESCALA_MAX))
+        return float(tipica * np.clip(xh_mediana / xh_efectiva(v), ESCALA_MIN, ESCALA_MAX))
 
     gaps = [g * factor_dpi for g in (S.get("gaps") or [])] or [.35 * objetivo]
     pitches = [p * factor_dpi for p in (S.get("pitches") or [])]
@@ -875,9 +1170,12 @@ def main():
     c.add_argument("--max-ancho", type=float, default=MAX_Z, help="desajuste maximo tolerado de una palabra")
     c.add_argument("--max-escala", type=float, default=0.0,
                    help="excluir si el ancho por caracter difiere mas de este factor de la mediana (p. ej. 1.5; 0 = apagado)")
+    c.add_argument("--aprobados", help="archivo de ids aprobados a mano (uno por linea o JSON); "
+                                       "con lista, solo esos ids entran al banco")
+    c.add_argument("--aprobar", action="append", default=[],
+                   help="id estable aprobado a mano (repetible); ver ids_candidatos en tabla.csv")
     c.add_argument("--permitir-una-palabra", action="store_true",
-                   help="aceptar renglones de una palabra YA revisados a ojo en el debug (sin esto quedan "
-                        "excluidos para revision manual: no hay cortes que aporten evidencia)")
+                   help="obsoleto: ya no aprueba en bloque; aprueba el id exacto con --aprobados/--aprobar")
     c.add_argument("--rescate-conf-min", type=float, default=RESCATE_CONF_MIN,
                    help="confianza minima para el rescate de margen (defecto 0.20; por encima de --conf-min no rescata nada)")
     c.set_defaults(f=construir)
@@ -888,6 +1186,9 @@ def main():
     d.add_argument("--ancho", type=float, default=2200, help="ancho maximo del renglon (px al dpi de salida)")
     d.add_argument("--semilla", type=int, default=0)
     d.add_argument("--tinta", choices=["auto", "azul", "negra"], default="auto")
+    d.add_argument("--aprobados", help="archivo de ids aprobados a mano; solo esos ids se usan")
+    d.add_argument("--aprobar", action="append", default=[],
+                   help="id estable aprobado a mano (repetible); solo esos ids se usan")
     d.add_argument("--dpi-salida", type=float, default=DPI_SALIDA,
                    help="dpi de referencia al que se normaliza el banco (defecto 300)")
     d.add_argument("--altura-x", type=float, default=None,

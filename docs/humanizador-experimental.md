@@ -125,3 +125,41 @@ cambio; la puerta sigue siendo solo para texto conocido.
   su juicio de parecido sobre muestras generadas, grosor del trazo, conectar
   el banco al G-code y validación final de Claude antes de main. El conteo
   13/18 y 10/16 no se re-midió con escaneos reales en este cambio.
+
+## Correcciones 2026-12-24: H8-H11 (solo pruebas sintéticas)
+Sin escaneos reales en este cambio; material sintético dibujado por programa.
+- H10: cada palabra candidata tiene id estable `p<pág>r<renglón>w<pos>-<huella>`
+  (huella de palabra normalizada y caja en pulgadas) en `ids_candidatos` de
+  `tabla.csv` y junto a la palabra suelta en el debug. Reejecutar la misma
+  construcción da el mismo id; si la palabra o su caja cambian, el id cambia.
+- H8: aprobación manual por id con `--aprobados archivo` (un id por línea o
+  JSON) o `--aprobar ID` repetible. Una palabra suelta solo entra si su id
+  exacto está aprobado (motivo `una_palabra_aprobada_manual`); ya no hay
+  aprobación en bloque (`--permitir-una-palabra` queda obsoleto y no aprueba
+  nada). Si se pasa lista al construir, solo esos ids entran al banco, también
+  en renglones de varias palabras (sin lista entra lo que pasa la puerta).
+  Cada variante guarda `aprobada` y `aprobacion` (`manual`/`puerta`). Al
+  componer, una variante `aprobada=false` nunca se usa y con lista solo se
+  usan esos ids; la cobertura se mide sobre variantes usables (`sin_aprobar`
+  en el resumen). Bancos viejos sin campo `aprobada` siguen componiendo sin
+  lista.
+- H9: normalización por renglón/hoja. Cada variante guarda `xh_renglon`
+  (altura x de su renglón), `xh_hoja` (mediana de la hoja), `xh_documento`
+  (mediana de hojas), `escala_hoja` y `xh_normalizada`
+  (= `xh_renglon`/`escala_hoja`). El compositor escala por `xh_normalizada`,
+  no por la `x_height` ruidosa de la palabra: las palabras de un renglón
+  comparten escala y una hoja escaneada con zoom queda corregida. Gaps,
+  pitches y residuos se guardan ya en escala de documento. Bancos viejos sin
+  estos campos caen a `x_height`.
+- H11: el banco nuevo se prepara y valida en un directorio temporal y solo se
+  intercambia si no está vacío (`banco_svg/` por renombre de directorio,
+  conservando archivos no `.svg`; `banco.json` al final, con vuelta atrás).
+  Si ninguna palabra entra, se actualizan tabla/cortes/control/debug con los
+  ids candidatos, se devuelve error y el banco bueno anterior y su
+  `banco_svg/` quedan intactos; sin banco anterior no se crea uno vacío.
+- Pruebas: `tests/test_manuscrito.py`, 32 sintéticas (antes 23), incluidos
+  ids estables entre construcciones, lista estricta, hoja sintética al doble
+  de zoom y banco vacío que no reemplaza el bueno byte a byte.
+- Pendiente: lo mismo que en H1-H7 (hojas par/impar, juicio de parecido,
+  grosor, G-code, validación final de Claude). Aprobar ids a mano exige mirar
+  el debug; la puerta sigue siendo solo para texto conocido.
