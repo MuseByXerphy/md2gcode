@@ -17,6 +17,11 @@ perezoso opcional para la imagen de fondo de la guía.
   la imagen de fondo se gira en sentido horario antes de redimensionar. La
   imagen redimensionada se cachea por (ruta, ancho_px, alto_px, rotación).
   El clic siempre se mide en el marco visible mostrado (marco del campo).
+  Generar G-code se bloquea si el tamaño de la guía no está confirmado
+  (imagen con DPI ausente o <150 sin mm confirmados a mano) o si el origen
+  no está confirmado; cambiar hoja, origen, escala, rotación o guía
+  desmarca «Confirmo origen», y editar el tamaño desmarca también
+  «Confirmo tamaño guía».
 - Funciones puras de vista (``escala_hoja``, ``clic_a_mm``, ``mm_a_clic``)
   para probar sin display.
 """
@@ -133,6 +138,53 @@ def mm_a_clic(x_mm, y_mm, escala, alto_mm, margen_px):
     x_px = m + x * e
     y_px = m + (a - y) * e
     return x_px, y_px
+
+
+def dpi_guia(info):
+    """(dpi_x, dpi_y) de la guía imagen inspeccionada, o (None, None)."""
+    if not info:
+        return None, None
+    dpi = info.get("dpi")
+    if dpi is None:
+        return None, None
+    try:
+        if isinstance(dpi, (tuple, list)):
+            return float(dpi[0]), float(dpi[1])
+        return float(dpi), float(dpi)
+    except (TypeError, ValueError, IndexError):
+        return None, None
+
+
+def guia_requiere_confirmar_mm(info) -> bool:
+    """True si el tamaño físico de la guía no viene dado por el archivo.
+
+    Sin guía o con PDF (cropbox en pt = mm físicos) no hace falta.
+    Imagen con DPI >= 150 en ambos ejes deriva su tamaño; DPI ausente
+    o <150 (típico de foto) exige escribir los mm y confirmarlos.
+    Tipo desconocido también exige confirmación manual.
+    """
+    if not info:
+        return False
+    tipo = info.get("tipo")
+    if tipo == "pdf":
+        return False
+    if tipo == "imagen":
+        dpi_x, dpi_y = dpi_guia(info)
+        return not (dpi_x and dpi_y and dpi_x >= 150 and dpi_y >= 150)
+    return True
+
+
+def bloqueo_gcode_coordenadas(info, guia_tamano_confirmado,
+                              origen_confirmado):
+    """Mensaje de bloqueo para «Generar G-code», o None si puede seguir."""
+    if guia_requiere_confirmar_mm(info) and not guia_tamano_confirmado:
+        return ("Tamaño de guía sin confirmar: el DPI del escaneo está "
+                "ausente o es <150. Escribe el ancho/alto físicos en mm "
+                "y marca «Confirmo tamaño guía» antes de generar.")
+    if not origen_confirmado:
+        return ("Confirma explicitamente el origen propuesto antes de "
+                "exportar.")
+    return None
 
 
 # --------------------------------------------------------------- pestaña lienzo
@@ -429,6 +481,9 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
         "margen_px": 24,
         "guia_info": None,
         "guia_ruta": None,
+        # Sin guía el tamaño es el tecleado; con guía de DPI ausente o
+        # <150 pasa a False hasta confirmar los mm a mano (E7).
+        "guia_tamano_confirmado": True,
         "img_ref": None,
         "img_cache": {},
         "actualizando": False,
@@ -440,6 +495,17 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
 
     lbl_guia = ttk.Label(barra1, text="Guía: (ninguna)")
     lbl_guia.pack(side="left")
+
+    guia_confirmada_var = tk.BooleanVar(value=True)
+    ttk.Checkbutton(
+        barra1, text="Confirmo tamaño guía (mm)",
+        variable=guia_confirmada_var,
+    ).pack(side="left", padx=(10, 0))
+
+    def _sincronizar_guia_confirmada(*_args):
+        estado["guia_tamano_confirmado"] = bool(guia_confirmada_var.get())
+
+    guia_confirmada_var.trace_add("write", _sincronizar_guia_confirmada)
 
     # --- barra 2: hoja + rotación ---
     barra2 = ttk.Frame(contenedor)
@@ -478,6 +544,17 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
     ttk.Entry(barra2, textvariable=escala_y_var, width=6).pack(side="left", padx=(2, 0))
     origen_confirmado_var = tk.BooleanVar(value=False)
     ttk.Checkbutton(barra2, text="Confirmo origen", variable=origen_confirmado_var).pack(side="left", padx=(8, 0))
+
+    def desmarcar_origen():
+        origen_confirmado_var.set(False)
+
+    def fijar_guia_confirmada(valor):
+        estado["guia_tamano_confirmado"] = bool(valor)
+        guia_confirmada_var.set(bool(valor))
+
+    # Cambiar origen o escala invalida la confirmación del origen (E7).
+    for _var in (origen_x_var, origen_y_var, escala_x_var, escala_y_var):
+        _var.trace_add("write", lambda *_a: desmarcar_origen())
 
     # --- barra 3: campo ---
     barra3 = ttk.Frame(contenedor)
@@ -585,9 +662,15 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
                 f"size={c.get('size')}",
             )
 
-    def on_hoja_cambia(*_args):
+    def on_hoja_cambia(*_args, es_tamano=False):
         if estado["actualizando"]:
             return
+        # Hoja o rotación cambiadas: el origen confirmado ya no vale.
+        # Editar el tamaño además invalida el tamaño de guía confirmado
+        # (girar no: es el mismo tamaño físico intercambiado).
+        desmarcar_origen()
+        if es_tamano:
+            fijar_guia_confirmada(False)
 
         try:
             r = int(rot_var.get())
@@ -626,11 +709,14 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
         estado["rotacion"] = r
         redibujar()
 
-    ancho_var.trace_add("write", on_hoja_cambia)
-    alto_var.trace_add("write", on_hoja_cambia)
+    ancho_var.trace_add(
+        "write", lambda *_a: on_hoja_cambia(es_tamano=True))
+    alto_var.trace_add(
+        "write", lambda *_a: on_hoja_cambia(es_tamano=True))
     rot_var.trace_add("write", on_hoja_cambia)
 
-    def fijar_hoja(ancho_mm, alto_mm, rotacion, texto_guia):
+    def fijar_hoja(ancho_mm, alto_mm, rotacion, texto_guia,
+                   guia_confirmada=True):
         estado["actualizando"] = True
         try:
             estado["ancho_mm"] = float(ancho_mm)
@@ -642,6 +728,9 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
             lbl_guia.config(text=texto_guia)
         finally:
             estado["actualizando"] = False
+        # Guía nueva: origen sin confirmar y tamaño según su DPI/tipo.
+        desmarcar_origen()
+        fijar_guia_confirmada(guia_confirmada)
 
     def cargar_guia():
         ruta = filedialog.askopenfilename(
@@ -693,18 +782,8 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
                 ),
             )
         elif tipo == "imagen":
-            dpi = info.get("dpi")
-            dpi_x = dpi_y = None
-            if dpi is not None:
-                try:
-                    if isinstance(dpi, (tuple, list)):
-                        dpi_x = float(dpi[0])
-                        dpi_y = float(dpi[1])
-                    else:
-                        dpi_x = dpi_y = float(dpi)
-                except Exception:
-                    dpi_x = dpi_y = None
-            if dpi_x and dpi_y and dpi_x >= 150 and dpi_y >= 150:
+            dpi_x, dpi_y = dpi_guia(info)
+            if not guia_requiere_confirmar_mm(info):
                 ancho_mm = info["ancho_px"] * 25.4 / dpi_x
                 alto_mm = info["alto_px"] * 25.4 / dpi_y
                 fijar_hoja(
@@ -725,13 +804,17 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
                     (
                         f"Guía imagen: {info['ancho_px']}x{info['alto_px']} px, "
                         "dpi ausente o de foto (<150) no se acepta a "
-                        "ciegas; confirma ancho/alto en mm."
+                        "ciegas; escribe ancho/alto en mm y marca "
+                        "«Confirmo tamaño guía» (sin eso no hay G-code)."
                     ),
+                    guia_confirmada=False,
                 )
         else:
             lbl_guia.config(
                 text="Guía cargada, pero el tipo no es PDF ni imagen."
             )
+            desmarcar_origen()
+            fijar_guia_confirmada(False)
 
         redibujar()
 
@@ -795,8 +878,11 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
         if not estado["campos"]:
             messagebox.showinfo("G-code", "No hay campos para generar.")
             return
-        if not origen_confirmado_var.get():
-            messagebox.showerror("G-code", "Confirma explicitamente el origen propuesto antes de exportar.")
+        bloqueo = bloqueo_gcode_coordenadas(
+            estado["guia_info"], estado["guia_tamano_confirmado"],
+            origen_confirmado_var.get())
+        if bloqueo:
+            messagebox.showerror("G-code", bloqueo)
             return
         ruta = filedialog.asksaveasfilename(
             title="Guardar G-code",

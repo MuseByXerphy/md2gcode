@@ -281,28 +281,47 @@ parámetros, generar PDF), Lienzo en vivo y Coordenadas.
   izquierda e `y` en la línea base, exportables a JSON en el formato que
   ya acepta el relleno por coordenadas. La imagen de guía se muestra de
   fondo; el PDF no se dibuja, solo se usan sus dimensiones y rotación.
+  Si el escaneo no trae DPI o es <150, «Generar G-code» se bloquea hasta
+  escribir los mm físicos y marcar «Confirmo tamaño guía»; cambiar hoja,
+  origen, escala, rotación o guía desmarca «Confirmo origen» (y editar
+  el tamaño desmarca también el tamaño de guía).
   Esto da coordenadas nominales sobre la guía: la coincidencia física al
   imprimir sobre la hoja real depende de la calibración de registro
   escáner-impresora y de una prueba impresa al 100 %.
 - Bloques sobre hoja guía (`layout_editor/editor.html`): carga el escaneo
   como plantilla transparente (opacidad ajustable), dibuja los bloques
   encima y redimensiona tocando esquinas (escala todo el elemento, letra
-  incluida) o bordes (solo la caja), con mouse o dedo. La calibración
-  (mm vacíos por defecto; prioridad mm > DPI manual > DPI del archivo PNG/JPEG > pedir dato; sx/sy >0.5 % bloquea; origen y escala fina) viaja en el JSON
+  incluida) o bordes (solo la caja), con mouse o dedo. La vista previa
+  dibuja segmentos Hershey futural embebidos en SVG (la `sans` del
+  motor, generados desde el paquete con
+  `layout_editor/generar_glifos_preview.py`), con el wrap, alineación y
+  tamaño de `bloques.py`; no usa la fuente del navegador ni es tu letra
+  propia. La calibración
+  (mm vacíos por defecto; prioridad mm > DPI manual > DPI del archivo PNG/JPEG > pedir dato; sx/sy >0.5 % bloquea; escala fina) viaja en el JSON
   exportado y el mapeo a mm es 1:1 contra la hoja: el G-code
   (`--blocks layout.json`) y el PDF 1:1 (`--blocks layout.json
   --output-format pdf`, imprimir al 100 %) caen en los mismos lugares
   que se acomodaron sobre la guía, dentro del área útil 175×210 mm;
-  bloque fuera es error, no recorte. La imagen de fondo no se guarda en
+  bloque fuera es error, no recorte. Al conocer el tamaño físico se
+  propone el origen que centra esa hoja (con su escala) en el área útil
+  —no una carta fija— y cambiar origen, escala, tamaño de hoja, escaneo
+  o importar un layout desmarca la confirmación: sin confirmar el
+  origen no se exporta. La imagen de fondo no se guarda en
   el JSON. Detalle en `docs/editor-estructura.md`.
 
 ## Pendiente en esta rama
 - Paginación y colisiones de bloques (hoy una página; aviso si el texto supera su caja).
 - Validación física 1:1 del relleno de coordenadas y de la hoja guía
-  calibrada con impresora, escáner y plotter reales; revisión final de
-  Claude de la ronda de handles/hoja guía (se implementó sin navegador,
-  con revisión interna paralela; no se consultó a DeepSeek ni a Claude).
+  calibrada con impresora, escáner y plotter reales, y revisión final
+  de la ronda E3/E4/E7.
 - Al girar la hoja guía, los campos ya creados no giran con ella.
-
-
-Pendiente editor E4 preview: HTML dibuja fuentes navegador, no trazos reales motor; Tk LienzoEnVivo sí trazos reales. Falta endpoint/embebido segmentos motor en HTML.
+- Límites de la vista previa HTML (E4): es futural/`sans`, no la fuente
+  propia que luego use `--font-path`. El español (á é í ó ú ü ñ ¡ ¿) se
+  compone en la vista previa desde base + diacrítico futural porque
+  futural no lo trae; ojo, el motor `sans` hoy omite esos caracteres en
+  el G-code (con fuente propia que los tenga sí salen) y el editor lo
+  avisa. Carácter fuera del juego embebido (ASCII + ese español) se
+  marca con caja roja y ocupa un hueco visible, así que con esos
+  caracteres —o con español— el wrap de la vista previa puede diferir
+  del G-code `sans`, que los omite. Sin jitter en la vista previa,
+  igual que en la ruta de bloques sin `--human-jitter`.

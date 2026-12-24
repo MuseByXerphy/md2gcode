@@ -18,12 +18,15 @@
            padding: 2px; box-sizing: border-box; cursor: move; user-select: none;
            font-size: 10px; overflow: visible; transform-origin: 0 0;
            white-space: pre-wrap; z-index: 2; touch-action: none; }
-  .block .txt { overflow: hidden; height: 100%; pointer-events: none; }
+  .block .txt { overflow: visible; width: 100%; height: 100%;
+                pointer-events: none; }
+  .block svg { display: block; overflow: visible; }
+  .block svg path { fill: none; stroke: #222; stroke-linecap: round;
+                    stroke-linejoin: round; }
+  .block svg path.no-embebido { stroke: #d94a4a; stroke-dasharray: 3 2; }
   .block.sel { border: 2px solid #d94a4a; background: rgba(217,74,74,.08); }
   .block.fuera { outline: 2px dashed #d94a4a; outline-offset: 3px; }
-  .block.titulo { font-weight: bold; }
-  .block.codigo { font-family: monospace; }
-  .block.cita { font-style: italic; border-left: 3px solid #4a90d9; }
+  .block.cita { border-left: 3px solid #4a90d9; }
   .block.separador { border-top: 2px solid #4a90d9; background: none; }
   .handle { position: absolute; background: #fff; border: 2px solid #d94a4a;
             border-radius: 50%; box-sizing: border-box; z-index: 3;
@@ -60,44 +63,54 @@
   <p class="nota">Arrastra para mover. <b>Esquina</b>: achica/agranda todo el
      elemento (caja y letra, vía escala). <b>Borde</b>: cambia solo el
      ancho/alto de la caja. Mouse o dedo.</p>
+  <p class="nota">La vista previa dibuja segmentos Hershey futural
+     embebidos (SVG, la <code>sans</code> del motor), con el wrap,
+     alineación y tamaño de <code>bloques.py</code>; no es tu letra
+     propia. Carácter no embebido: caja roja marcada, sin fingir con la
+     fuente del navegador.</p>
+  <div id="preview-aviso" class="nota aviso"></div>
   <hr>
   <h3>Hoja guía / calibración 1:1</h3>
   <p class="nota">Carga el escaneo de la hoja y dibuja encima, como plantilla
      transparente. La página representa el área física que abarca la imagen:
      escribe su tamaño en mm, o los DPI (x/y) del escaneo. El origen es dónde
      cae la esquina inferior izquierda de la hoja en coordenadas del plotter
-     (negativo si la hoja es más grande que el área útil; los valores de
-     abajo centran una carta). Al exportar, G-code/PDF caen en esos mismos
+     (negativo si la hoja es más grande que el área útil). Al conocer el
+     tamaño físico se propone el origen que centra esa hoja (con su escala)
+     en el área útil; ajústalo si mediste otro. Cambiar origen, escala,
+     tamaño de hoja, escaneo o importar un layout desmarca la confirmación:
+     sin confirmar no se exporta. Al exportar, G-code/PDF caen en esos mismos
      lugares; bloque fuera del área útil (marco rojo) es error, no recorte.
      La imagen no se guarda en el JSON, solo la calibración.</p>
   <label>Escaneo de la hoja (imagen)
     <input type="file" id="bg-file" accept="image/*" onchange="cargarFondo()"></label>
-  <label><input type="checkbox" id="cal-activa" onchange="leerCalibracion()">
+  <label><input type="checkbox" id="cal-activa" onchange="leerCalibracion('activa')">
     Calibración activa (mapeo 1:1; sin ella, ajuste uniforme al área)</label>
   <div class="fila">
-    <label>Hoja ancho (mm) <input id="cal-hoja-ancho" type="number" step="0.1" placeholder="auto DPI" onchange="leerCalibracion()"></label>
-    <label>Hoja alto (mm) <input id="cal-hoja-alto" type="number" step="0.1" placeholder="auto DPI" onchange="leerCalibracion()"></label>
+    <label>Hoja ancho (mm) <input id="cal-hoja-ancho" type="number" step="0.1" placeholder="auto DPI" onchange="leerCalibracion('hoja')"></label>
+    <label>Hoja alto (mm) <input id="cal-hoja-alto" type="number" step="0.1" placeholder="auto DPI" onchange="leerCalibracion('hoja')"></label>
   </div>
   <div class="fila">
-    <label>DPI x <input id="cal-dpi-x" type="number" step="1" placeholder="300" onchange="leerCalibracion()"></label>
-    <label>DPI y <input id="cal-dpi-y" type="number" step="1" placeholder="300" onchange="leerCalibracion()"></label>
+    <label>DPI x <input id="cal-dpi-x" type="number" step="1" placeholder="300" onchange="leerCalibracion('hoja')"></label>
+    <label>DPI y <input id="cal-dpi-y" type="number" step="1" placeholder="300" onchange="leerCalibracion('hoja')"></label>
   </div>
   <p class="nota">Prioridad: mm explícitos &gt; DPI manual &gt; DPI del
      archivo (PNG pHYs / JPEG JFIF-EXIF, leído al cargar) &gt; se pide el
      dato. Los mm vienen vacíos: un escaneo A4 ya no se deforma como
      carta. Si sx/sy difieren &gt;0.5 % la exportación se bloquea.</p>
   <div class="fila">
-    <label>Origen x (mm) <input id="cal-origen-x" type="number" step="0.1" value="-20.45" onchange="leerCalibracion()"></label>
-    <label>Origen y (mm) <input id="cal-origen-y" type="number" step="0.1" value="-34.7" onchange="leerCalibracion()"></label>
+    <label>Origen x (mm) <input id="cal-origen-x" type="number" step="0.1" placeholder="propuesto" onchange="leerCalibracion('origen')"></label>
+    <label>Origen y (mm) <input id="cal-origen-y" type="number" step="0.1" placeholder="propuesto" onchange="leerCalibracion('origen')"></label>
   </div>
-  <label><input type="checkbox" id="cal-origen-confirmado" onchange="leerCalibracion()">
+  <button onclick="proponerOrigen()">Proponer origen centrado</button>
+  <label><input type="checkbox" id="cal-origen-confirmado" onchange="leerCalibracion('confirmado')">
     Confirmo el origen propuesto/medida (obligatorio para exportar)</label>
   <div class="fila">
-    <label>Escala x <input id="cal-escala-x" type="number" step="0.001" value="1" onchange="leerCalibracion()"></label>
-    <label>Escala y <input id="cal-escala-y" type="number" step="0.001" value="1" onchange="leerCalibracion()"></label>
+    <label>Escala x <input id="cal-escala-x" type="number" step="0.001" value="1" onchange="leerCalibracion('escala')"></label>
+    <label>Escala y <input id="cal-escala-y" type="number" step="0.001" value="1" onchange="leerCalibracion('escala')"></label>
   </div>
   <label>Opacidad de la guía
-    <input id="cal-opacidad" type="range" min="0" max="1" step="0.05" value="0.45" oninput="leerCalibracion()"></label>
+    <input id="cal-opacidad" type="range" min="0" max="1" step="0.05" value="0.45" oninput="leerCalibracion('opacidad')"></label>
   <button onclick="quitarFondo()">Quitar fondo</button>
   <div id="cal-info"></div>
   <hr>
@@ -304,6 +317,195 @@ function redimensionar(b0, handle, dx, dy) {
   return {x: b0.x + despl.x, y: b0.y + despl.y,
           ancho: ancho, alto: alto, escala: esc0};
 }
+/* E3: origen propuesto = hoja física (con escala fina) centrada en el
+   área útil. No es una carta fija: depende del tamaño real conocido
+   (mm o px/DPI); sin tamaño conocido no hay propuesta (null). */
+function origenPropuesto(cal) {
+  var hoja = hojaMm(cal);
+  if (!hoja) return null;
+  return {x: (AREA_W - hoja.ancho * (cal.escala_x || 1)) / 2,
+          y: (AREA_H - hoja.alto * (cal.escala_y || 1)) / 2};
+}
+function aplicarPropuestaOrigen(cal) {
+  var p = origenPropuesto(cal);
+  if (!p) return false;
+  cal.origen_x_mm = Math.round(p.x * 100) / 100;
+  cal.origen_y_mm = Math.round(p.y * 100) / 100;
+  cal.origen_confirmado = false;
+  return true;
+}
+function invalidarConfirmacionOrigen(cal) {
+  cal.origen_confirmado = false;
+}
+/* E4: vista previa con segmentos Hershey futural embebidos (la sans
+   del motor), generados desde el paquete hershey-fonts. ASCII tal
+   cual; español compuesto de base + diacrítico futural porque futural
+   no trae esos glifos y el motor sans los omite en G-code (el editor
+   lo avisa, no lo finge). Carácter no embebido: caja roja marcada. */
+/* GLIFOS-BEGIN (generado por generar_glifos_preview.py; no editar a mano) */
+/* futural (sans del motor) a altura de caja 1: [avance, [trazo plano x,y,...]]; español compuesto de base+diacrítico futural (ver generar_glifos_preview.py). */
+var GLIFOS_FUTURAL = {" ":[0.5714,[]],"!":[0.3571,[[0.1786,1.0,0.1786,0.5],[0.1786,0.3214,0.1429,0.2857,0.1786,0.25,0.2143,0.2857,0.1786,0.3214]]],"\"":[0.5714,[[0.1429,1.0,0.1429,0.75],[0.4286,1.0,0.4286,0.75]]],"#":[0.75,[[0.3929,1.1429,0.1429,0.0],[0.6071,1.1429,0.3571,0.0],[0.1429,0.6786,0.6429,0.6786],[0.1071,0.4643,0.6071,0.4643]]],"$":[0.7143,[[0.2857,1.1429,0.2857,0.1071],[0.4286,1.1429,0.4286,0.1071],[0.6071,0.8929,0.5357,0.9643,0.4286,1.0,0.2857,1.0,0.1786,0.9643,0.1071,0.8929,0.1071,0.8214,0.1429,0.75,0.1786,0.7143,0.25,0.6786,0.4643,0.6071,0.5357,0.5714,0.5714,0.5357,0.6071,0.4643,0.6071,0.3571,0.5357,0.2857,0.4286,0.25,0.2857,0.25,0.1786,0.2857,0.1071,0.3571]]],"%":[0.8571,[[0.75,1.0,0.1071,0.25],[0.2857,1.0,0.3571,0.9286,0.3571,0.8571,0.3214,0.7857,0.25,0.75,0.1786,0.75,0.1071,0.8214,0.1071,0.8929,0.1429,0.9643,0.2143,1.0,0.2857,1.0,0.3571,0.9643,0.4643,0.9286,0.5714,0.9286,0.6786,0.9643,0.75,1.0],[0.6071,0.5,0.5357,0.4643,0.5,0.3929,0.5,0.3214,0.5714,0.25,0.6429,0.25,0.7143,0.2857,0.75,0.3571,0.75,0.4286,0.6786,0.5,0.6071,0.5]]],"&":[0.9286,[[0.8214,0.6786,0.8214,0.7143,0.7857,0.75,0.75,0.75,0.7143,0.7143,0.6786,0.6429,0.6071,0.4643,0.5357,0.3571,0.4643,0.2857,0.3929,0.25,0.25,0.25,0.1786,0.2857,0.1429,0.3214,0.1071,0.3929,0.1071,0.4643,0.1429,0.5357,0.1786,0.5714,0.4286,0.7143,0.4643,0.75,0.5,0.8214,0.5,0.8929,0.4643,0.9643,0.3929,1.0,0.3214,0.9643,0.2857,0.8929,0.2857,0.8214,0.3214,0.7143,0.3929,0.6071,0.5714,0.3571,0.6429,0.2857,0.7143,0.25,0.7857,0.25,0.8214,0.2857,0.8214,0.3214]]],"'":[0.3571,[[0.1786,0.9286,0.1429,0.9643,0.1786,1.0,0.2143,0.9643,0.2143,0.8929,0.1786,0.8214,0.1429,0.7857]]],"(":[0.5,[[0.3929,1.1429,0.3214,1.0714,0.25,0.9643,0.1786,0.8214,0.1429,0.6429,0.1429,0.5,0.1786,0.3214,0.25,0.1786,0.3214,0.0714,0.3929,0.0]]],")":[0.5,[[0.1071,1.1429,0.1786,1.0714,0.25,0.9643,0.3214,0.8214,0.3571,0.6429,0.3571,0.5,0.3214,0.3214,0.25,0.1786,0.1786,0.0714,0.1071,0.0]]],"*":[0.5714,[[0.2857,0.7857,0.2857,0.3571],[0.1071,0.6786,0.4643,0.4643],[0.4643,0.6786,0.1071,0.4643]]],"+":[0.9286,[[0.4643,0.8929,0.4643,0.25],[0.1429,0.5714,0.7857,0.5714]]],",":[0.2857,[[0.1786,0.3929,0.1429,0.3571,0.1071,0.3929,0.1429,0.4286,0.1786,0.3929,0.1786,0.3214,0.1071,0.25]]],"-":[0.9286,[[0.1429,0.5714,0.7857,0.5714]]],".":[0.2857,[[0.1429,0.4286,0.1071,0.3929,0.1429,0.3571,0.1786,0.3929,0.1429,0.4286]]],"/":[0.7857,[[0.7143,1.1429,0.0714,0.0]]],"0":[0.7143,[[0.3214,1.0,0.2143,0.9643,0.1429,0.8571,0.1071,0.6786,0.1071,0.5714,0.1429,0.3929,0.2143,0.2857,0.3214,0.25,0.3929,0.25,0.5,0.2857,0.5714,0.3929,0.6071,0.5714,0.6071,0.6786,0.5714,0.8571,0.5,0.9643,0.3929,1.0,0.3214,1.0]]],"1":[0.7143,[[0.2143,0.8571,0.2857,0.8929,0.3929,1.0,0.3929,0.25]]],"2":[0.7143,[[0.1429,0.8214,0.1429,0.8571,0.1786,0.9286,0.2143,0.9643,0.2857,1.0,0.4286,1.0,0.5,0.9643,0.5357,0.9286,0.5714,0.8571,0.5714,0.7857,0.5357,0.7143,0.4643,0.6071,0.1071,0.25,0.6071,0.25]]],"3":[0.7143,[[0.1786,1.0,0.5714,1.0,0.3571,0.7143,0.4643,0.7143,0.5357,0.6786,0.5714,0.6429,0.6071,0.5357,0.6071,0.4643,0.5714,0.3571,0.5,0.2857,0.3929,0.25,0.2857,0.25,0.1786,0.2857,0.1429,0.3214,0.1071,0.3929]]],"4":[0.7143,[[0.4643,1.0,0.1071,0.5,0.6429,0.5],[0.4643,1.0,0.4643,0.25]]],"5":[0.7143,[[0.5357,1.0,0.1786,1.0,0.1429,0.6786,0.1786,0.7143,0.2857,0.75,0.3929,0.75,0.5,0.7143,0.5714,0.6429,0.6071,0.5357,0.6071,0.4643,0.5714,0.3571,0.5,0.2857,0.3929,0.25,0.2857,0.25,0.1786,0.2857,0.1429,0.3214,0.1071,0.3929]]],"6":[0.7143,[[0.5714,0.8929,0.5357,0.9643,0.4286,1.0,0.3571,1.0,0.25,0.9643,0.1786,0.8571,0.1429,0.6786,0.1429,0.5,0.1786,0.3571,0.25,0.2857,0.3571,0.25,0.3929,0.25,0.5,0.2857,0.5714,0.3571,0.6071,0.4643,0.6071,0.5,0.5714,0.6071,0.5,0.6786,0.3929,0.7143,0.3571,0.7143,0.25,0.6786,0.1786,0.6071,0.1429,0.5]]],"7":[0.7143,[[0.6071,1.0,0.25,0.25],[0.1071,1.0,0.6071,1.0]]],"8":[0.7143,[[0.2857,1.0,0.1786,0.9643,0.1429,0.8929,0.1429,0.8214,0.1786,0.75,0.25,0.7143,0.3929,0.6786,0.5,0.6429,0.5714,0.5714,0.6071,0.5,0.6071,0.3929,0.5714,0.3214,0.5357,0.2857,0.4286,0.25,0.2857,0.25,0.1786,0.2857,0.1429,0.3214,0.1071,0.3929,0.1071,0.5,0.1429,0.5714,0.2143,0.6429,0.3214,0.6786,0.4643,0.7143,0.5357,0.75,0.5714,0.8214,0.5714,0.8929,0.5357,0.9643,0.4286,1.0,0.2857,1.0]]],"9":[0.7143,[[0.5714,0.75,0.5357,0.6429,0.4643,0.5714,0.3571,0.5357,0.3214,0.5357,0.2143,0.5714,0.1429,0.6429,0.1071,0.75,0.1071,0.7857,0.1429,0.8929,0.2143,0.9643,0.3214,1.0,0.3571,1.0,0.4643,0.9643,0.5357,0.8929,0.5714,0.75,0.5714,0.5714,0.5357,0.3929,0.4643,0.2857,0.3571,0.25,0.2857,0.25,0.1786,0.2857,0.1429,0.3571]]],":":[0.2857,[[0.1429,0.6786,0.1071,0.6429,0.1429,0.6071,0.1786,0.6429,0.1429,0.6786],[0.1429,0.4286,0.1071,0.3929,0.1429,0.3571,0.1786,0.3929,0.1429,0.4286]]],";":[0.2857,[[0.1429,0.6786,0.1071,0.6429,0.1429,0.6071,0.1786,0.6429,0.1429,0.6786],[0.1786,0.3929,0.1429,0.3571,0.1071,0.3929,0.1429,0.4286,0.1786,0.3929,0.1786,0.3214,0.1071,0.25]]],"<":[0.8571,[[0.7143,0.8929,0.1429,0.5714,0.7143,0.25]]],"=":[0.9286,[[0.1429,0.6786,0.7857,0.6786],[0.1429,0.4643,0.7857,0.4643]]],">":[0.8571,[[0.1429,0.8929,0.7143,0.5714,0.1429,0.25]]],"?":[0.6429,[[0.1071,0.8214,0.1071,0.8571,0.1429,0.9286,0.1786,0.9643,0.25,1.0,0.3929,1.0,0.4643,0.9643,0.5,0.9286,0.5357,0.8571,0.5357,0.7857,0.5,0.7143,0.4643,0.6786,0.3214,0.6071,0.3214,0.5],[0.3214,0.3214,0.2857,0.2857,0.3214,0.25,0.3571,0.2857,0.3214,0.3214]]],"@":[0.9643,[[0.6429,0.7143,0.6071,0.7857,0.5357,0.8214,0.4286,0.8214,0.3571,0.7857,0.3214,0.75,0.2857,0.6429,0.2857,0.5357,0.3214,0.4643,0.3929,0.4286,0.5,0.4286,0.5714,0.4643,0.6071,0.5357],[0.4286,0.8214,0.3571,0.75,0.3214,0.6429,0.3214,0.5357,0.3571,0.4643,0.3929,0.4286],[0.6429,0.8214,0.6071,0.5357,0.6071,0.4643,0.6786,0.4286,0.75,0.4286,0.8214,0.5,0.8571,0.6071,0.8571,0.6786,0.8214,0.7857,0.7857,0.8571,0.7143,0.9286,0.6429,0.9643,0.5357,1.0,0.4286,1.0,0.3214,0.9643,0.25,0.9286,0.1786,0.8571,0.1429,0.7857,0.1071,0.6786,0.1071,0.5714,0.1429,0.4643,0.1786,0.3929,0.25,0.3214,0.3214,0.2857,0.4286,0.25,0.5357,0.25,0.6429,0.2857,0.7143,0.3214,0.75,0.3571],[0.6786,0.8214,0.6429,0.5357,0.6429,0.4643,0.6786,0.4286]]],"A":[0.6429,[[0.3214,1.0,0.0357,0.25],[0.3214,1.0,0.6071,0.25],[0.1429,0.5,0.5,0.5]]],"B":[0.75,[[0.1429,1.0,0.1429,0.25],[0.1429,1.0,0.4643,1.0,0.5714,0.9643,0.6071,0.9286,0.6429,0.8571,0.6429,0.7857,0.6071,0.7143,0.5714,0.6786,0.4643,0.6429],[0.1429,0.6429,0.4643,0.6429,0.5714,0.6071,0.6071,0.5714,0.6429,0.5,0.6429,0.3929,0.6071,0.3214,0.5714,0.2857,0.4643,0.25,0.1429,0.25]]],"C":[0.75,[[0.6429,0.8214,0.6071,0.8929,0.5357,0.9643,0.4643,1.0,0.3214,1.0,0.25,0.9643,0.1786,0.8929,0.1429,0.8214,0.1071,0.7143,0.1071,0.5357,0.1429,0.4286,0.1786,0.3571,0.25,0.2857,0.3214,0.25,0.4643,0.25,0.5357,0.2857,0.6071,0.3571,0.6429,0.4286]]],"D":[0.75,[[0.1429,1.0,0.1429,0.25],[0.1429,1.0,0.3929,1.0,0.5,0.9643,0.5714,0.8929,0.6071,0.8214,0.6429,0.7143,0.6429,0.5357,0.6071,0.4286,0.5714,0.3571,0.5,0.2857,0.3929,0.25,0.1429,0.25]]],"E":[0.6786,[[0.1429,1.0,0.1429,0.25],[0.1429,1.0,0.6071,1.0],[0.1429,0.6429,0.4286,0.6429],[0.1429,0.25,0.6071,0.25]]],"F":[0.6429,[[0.1429,1.0,0.1429,0.25],[0.1429,1.0,0.6071,1.0],[0.1429,0.6429,0.4286,0.6429]]],"G":[0.75,[[0.6429,0.8214,0.6071,0.8929,0.5357,0.9643,0.4643,1.0,0.3214,1.0,0.25,0.9643,0.1786,0.8929,0.1429,0.8214,0.1071,0.7143,0.1071,0.5357,0.1429,0.4286,0.1786,0.3571,0.25,0.2857,0.3214,0.25,0.4643,0.25,0.5357,0.2857,0.6071,0.3571,0.6429,0.4286,0.6429,0.5357],[0.4643,0.5357,0.6429,0.5357]]],"H":[0.7857,[[0.1429,1.0,0.1429,0.25],[0.6429,1.0,0.6429,0.25],[0.1429,0.6429,0.6429,0.6429]]],"I":[0.2857,[[0.1429,1.0,0.1429,0.25]]],"J":[0.5714,[[0.4286,1.0,0.4286,0.4286,0.3929,0.3214,0.3571,0.2857,0.2857,0.25,0.2143,0.25,0.1429,0.2857,0.1071,0.3214,0.0714,0.4286,0.0714,0.5]]],"K":[0.75,[[0.1429,1.0,0.1429,0.25],[0.6429,1.0,0.1429,0.5],[0.3214,0.6786,0.6429,0.25]]],"L":[0.6071,[[0.1429,1.0,0.1429,0.25],[0.1429,0.25,0.5714,0.25]]],"M":[0.8571,[[0.1429,1.0,0.1429,0.25],[0.1429,1.0,0.4286,0.25],[0.7143,1.0,0.4286,0.25],[0.7143,1.0,0.7143,0.25]]],"N":[0.7857,[[0.1429,1.0,0.1429,0.25],[0.1429,1.0,0.6429,0.25],[0.6429,1.0,0.6429,0.25]]],"O":[0.7857,[[0.3214,1.0,0.25,0.9643,0.1786,0.8929,0.1429,0.8214,0.1071,0.7143,0.1071,0.5357,0.1429,0.4286,0.1786,0.3571,0.25,0.2857,0.3214,0.25,0.4643,0.25,0.5357,0.2857,0.6071,0.3571,0.6429,0.4286,0.6786,0.5357,0.6786,0.7143,0.6429,0.8214,0.6071,0.8929,0.5357,0.9643,0.4643,1.0,0.3214,1.0]]],"P":[0.75,[[0.1429,1.0,0.1429,0.25],[0.1429,1.0,0.4643,1.0,0.5714,0.9643,0.6071,0.9286,0.6429,0.8571,0.6429,0.75,0.6071,0.6786,0.5714,0.6429,0.4643,0.6071,0.1429,0.6071]]],"Q":[0.7857,[[0.3214,1.0,0.25,0.9643,0.1786,0.8929,0.1429,0.8214,0.1071,0.7143,0.1071,0.5357,0.1429,0.4286,0.1786,0.3571,0.25,0.2857,0.3214,0.25,0.4643,0.25,0.5357,0.2857,0.6071,0.3571,0.6429,0.4286,0.6786,0.5357,0.6786,0.7143,0.6429,0.8214,0.6071,0.8929,0.5357,0.9643,0.4643,1.0,0.3214,1.0],[0.4286,0.3929,0.6429,0.1786]]],"R":[0.75,[[0.1429,1.0,0.1429,0.25],[0.1429,1.0,0.4643,1.0,0.5714,0.9643,0.6071,0.9286,0.6429,0.8571,0.6429,0.7857,0.6071,0.7143,0.5714,0.6786,0.4643,0.6429,0.1429,0.6429],[0.3929,0.6429,0.6429,0.25]]],"S":[0.7143,[[0.6071,0.8929,0.5357,0.9643,0.4286,1.0,0.2857,1.0,0.1786,0.9643,0.1071,0.8929,0.1071,0.8214,0.1429,0.75,0.1786,0.7143,0.25,0.6786,0.4643,0.6071,0.5357,0.5714,0.5714,0.5357,0.6071,0.4643,0.6071,0.3571,0.5357,0.2857,0.4286,0.25,0.2857,0.25,0.1786,0.2857,0.1071,0.3571]]],"T":[0.5714,[[0.2857,1.0,0.2857,0.25],[0.0357,1.0,0.5357,1.0]]],"U":[0.7857,[[0.1429,1.0,0.1429,0.4643,0.1786,0.3571,0.25,0.2857,0.3571,0.25,0.4286,0.25,0.5357,0.2857,0.6071,0.3571,0.6429,0.4643,0.6429,1.0]]],"V":[0.6429,[[0.0357,1.0,0.3214,0.25],[0.6071,1.0,0.3214,0.25]]],"W":[0.8571,[[0.0714,1.0,0.25,0.25],[0.4286,1.0,0.25,0.25],[0.4286,1.0,0.6071,0.25],[0.7857,1.0,0.6071,0.25]]],"X":[0.7143,[[0.1071,1.0,0.6071,0.25],[0.6071,1.0,0.1071,0.25]]],"Y":[0.6429,[[0.0357,1.0,0.3214,0.6429,0.3214,0.25],[0.6071,1.0,0.3214,0.6429]]],"Z":[0.7143,[[0.6071,1.0,0.1071,0.25],[0.1071,1.0,0.6071,1.0],[0.1071,0.25,0.6071,0.25]]],"[":[0.5,[[0.1429,1.1429,0.1429,0.0],[0.1786,1.1429,0.1786,0.0],[0.1429,1.1429,0.3929,1.1429],[0.1429,0.0,0.3929,0.0]]],"\\":[0.5,[[0.0,1.0,0.5,0.1429]]],"]":[0.5,[[0.3214,1.1429,0.3214,0.0],[0.3571,1.1429,0.3571,0.0],[0.1071,1.1429,0.3571,1.1429],[0.1071,0.0,0.3571,0.0]]],"^":[0.5714,[[0.2857,1.0714,0.0,0.5714],[0.2857,1.0714,0.5714,0.5714]]],"_":[0.6429,[[0.0,0.0,0.6429,0.0]]],"`":[0.2857,[[0.1786,0.8214,0.1071,0.75,0.1071,0.6786,0.1429,0.6429,0.1786,0.6786,0.1429,0.7143,0.1071,0.6786]]],"a":[0.6786,[[0.5357,0.75,0.5357,0.25],[0.5357,0.6429,0.4643,0.7143,0.3929,0.75,0.2857,0.75,0.2143,0.7143,0.1429,0.6429,0.1071,0.5357,0.1071,0.4643,0.1429,0.3571,0.2143,0.2857,0.2857,0.25,0.3929,0.25,0.4643,0.2857,0.5357,0.3571]]],"b":[0.6786,[[0.1429,1.0,0.1429,0.25],[0.1429,0.6429,0.2143,0.7143,0.2857,0.75,0.3929,0.75,0.4643,0.7143,0.5357,0.6429,0.5714,0.5357,0.5714,0.4643,0.5357,0.3571,0.4643,0.2857,0.3929,0.25,0.2857,0.25,0.2143,0.2857,0.1429,0.3571]]],"c":[0.6429,[[0.5357,0.6429,0.4643,0.7143,0.3929,0.75,0.2857,0.75,0.2143,0.7143,0.1429,0.6429,0.1071,0.5357,0.1071,0.4643,0.1429,0.3571,0.2143,0.2857,0.2857,0.25,0.3929,0.25,0.4643,0.2857,0.5357,0.3571]]],"d":[0.6786,[[0.5357,1.0,0.5357,0.25],[0.5357,0.6429,0.4643,0.7143,0.3929,0.75,0.2857,0.75,0.2143,0.7143,0.1429,0.6429,0.1071,0.5357,0.1071,0.4643,0.1429,0.3571,0.2143,0.2857,0.2857,0.25,0.3929,0.25,0.4643,0.2857,0.5357,0.3571]]],"e":[0.6429,[[0.1071,0.5357,0.5357,0.5357,0.5357,0.6071,0.5,0.6786,0.4643,0.7143,0.3929,0.75,0.2857,0.75,0.2143,0.7143,0.1429,0.6429,0.1071,0.5357,0.1071,0.4643,0.1429,0.3571,0.2143,0.2857,0.2857,0.25,0.3929,0.25,0.4643,0.2857,0.5357,0.3571]]],"f":[0.4286,[[0.3571,1.0,0.2857,1.0,0.2143,0.9643,0.1786,0.8571,0.1786,0.25],[0.0714,0.75,0.3214,0.75]]],"g":[0.6786,[[0.5357,0.75,0.5357,0.1786,0.5,0.0714,0.4643,0.0357,0.3929,0.0,0.2857,0.0,0.2143,0.0357],[0.5357,0.6429,0.4643,0.7143,0.3929,0.75,0.2857,0.75,0.2143,0.7143,0.1429,0.6429,0.1071,0.5357,0.1071,0.4643,0.1429,0.3571,0.2143,0.2857,0.2857,0.25,0.3929,0.25,0.4643,0.2857,0.5357,0.3571]]],"h":[0.6786,[[0.1429,1.0,0.1429,0.25],[0.1429,0.6071,0.25,0.7143,0.3214,0.75,0.4286,0.75,0.5,0.7143,0.5357,0.6071,0.5357,0.25]]],"i":[0.2857,[[0.1071,1.0,0.1429,0.9643,0.1786,1.0,0.1429,1.0357,0.1071,1.0],[0.1429,0.75,0.1429,0.25]]],"j":[0.3571,[[0.1786,1.0,0.2143,0.9643,0.25,1.0,0.2143,1.0357,0.1786,1.0],[0.2143,0.75,0.2143,0.1429,0.1786,0.0357,0.1071,0.0,0.0357,0.0]]],"k":[0.6071,[[0.1429,1.0,0.1429,0.25],[0.5,0.75,0.1429,0.3929],[0.2857,0.5357,0.5357,0.25]]],"l":[0.2857,[[0.1429,1.0,0.1429,0.25]]],"m":[1.0714,[[0.1429,0.75,0.1429,0.25],[0.1429,0.6071,0.25,0.7143,0.3214,0.75,0.4286,0.75,0.5,0.7143,0.5357,0.6071,0.5357,0.25],[0.5357,0.6071,0.6429,0.7143,0.7143,0.75,0.8214,0.75,0.8929,0.7143,0.9286,0.6071,0.9286,0.25]]],"n":[0.6786,[[0.1429,0.75,0.1429,0.25],[0.1429,0.6071,0.25,0.7143,0.3214,0.75,0.4286,0.75,0.5,0.7143,0.5357,0.6071,0.5357,0.25]]],"o":[0.6786,[[0.2857,0.75,0.2143,0.7143,0.1429,0.6429,0.1071,0.5357,0.1071,0.4643,0.1429,0.3571,0.2143,0.2857,0.2857,0.25,0.3929,0.25,0.4643,0.2857,0.5357,0.3571,0.5714,0.4643,0.5714,0.5357,0.5357,0.6429,0.4643,0.7143,0.3929,0.75,0.2857,0.75]]],"p":[0.6786,[[0.1429,0.75,0.1429,0.0],[0.1429,0.6429,0.2143,0.7143,0.2857,0.75,0.3929,0.75,0.4643,0.7143,0.5357,0.6429,0.5714,0.5357,0.5714,0.4643,0.5357,0.3571,0.4643,0.2857,0.3929,0.25,0.2857,0.25,0.2143,0.2857,0.1429,0.3571]]],"q":[0.6786,[[0.5357,0.75,0.5357,0.0],[0.5357,0.6429,0.4643,0.7143,0.3929,0.75,0.2857,0.75,0.2143,0.7143,0.1429,0.6429,0.1071,0.5357,0.1071,0.4643,0.1429,0.3571,0.2143,0.2857,0.2857,0.25,0.3929,0.25,0.4643,0.2857,0.5357,0.3571]]],"r":[0.4643,[[0.1429,0.75,0.1429,0.25],[0.1429,0.5357,0.1786,0.6429,0.25,0.7143,0.3214,0.75,0.4286,0.75]]],"s":[0.6071,[[0.5,0.6429,0.4643,0.7143,0.3571,0.75,0.25,0.75,0.1429,0.7143,0.1071,0.6429,0.1429,0.5714,0.2143,0.5357,0.3929,0.5,0.4643,0.4643,0.5,0.3929,0.5,0.3571,0.4643,0.2857,0.3571,0.25,0.25,0.25,0.1429,0.2857,0.1071,0.3571]]],"t":[0.4286,[[0.1786,1.0,0.1786,0.3929,0.2143,0.2857,0.2857,0.25,0.3571,0.25],[0.0714,0.75,0.3214,0.75]]],"u":[0.6786,[[0.1429,0.75,0.1429,0.3929,0.1786,0.2857,0.25,0.25,0.3571,0.25,0.4286,0.2857,0.5357,0.3929],[0.5357,0.75,0.5357,0.25]]],"v":[0.5714,[[0.0714,0.75,0.2857,0.25],[0.5,0.75,0.2857,0.25]]],"w":[0.7857,[[0.1071,0.75,0.25,0.25],[0.3929,0.75,0.25,0.25],[0.3929,0.75,0.5357,0.25],[0.6786,0.75,0.5357,0.25]]],"x":[0.6071,[[0.1071,0.75,0.5,0.25],[0.5,0.75,0.1071,0.25]]],"y":[0.5714,[[0.0714,0.75,0.2857,0.25],[0.5,0.75,0.2857,0.25,0.2143,0.1071,0.1429,0.0357,0.0714,0.0,0.0357,0.0]]],"z":[0.6071,[[0.5,0.75,0.1071,0.25],[0.1071,0.75,0.5,0.75],[0.1071,0.25,0.5,0.25]]],"{":[0.5,[[0.3214,1.1429,0.25,1.1071,0.2143,1.0714,0.1786,1.0,0.1786,0.9286,0.2143,0.8571,0.25,0.8214,0.2857,0.75,0.2857,0.6786,0.2143,0.6071],[0.25,1.1071,0.2143,1.0357,0.2143,0.9643,0.25,0.8929,0.2857,0.8571,0.3214,0.7857,0.3214,0.7143,0.2857,0.6429,0.1429,0.5714,0.2857,0.5,0.3214,0.4286,0.3214,0.3571,0.2857,0.2857,0.25,0.25,0.2143,0.1786,0.2143,0.1071,0.25,0.0357],[0.2143,0.5357,0.2857,0.4643,0.2857,0.3929,0.25,0.3214,0.2143,0.2857,0.1786,0.2143,0.1786,0.1429,0.2143,0.0714,0.25,0.0357,0.3214,0.0]]],"|":[0.2857,[[0.1429,1.1429,0.1429,0.0]]],"}":[0.5,[[0.1786,1.1429,0.25,1.1071,0.2857,1.0714,0.3214,1.0,0.3214,0.9286,0.2857,0.8571,0.25,0.8214,0.2143,0.75,0.2143,0.6786,0.2857,0.6071],[0.25,1.1071,0.2857,1.0357,0.2857,0.9643,0.25,0.8929,0.2143,0.8571,0.1786,0.7857,0.1786,0.7143,0.2143,0.6429,0.3571,0.5714,0.2143,0.5,0.1786,0.4286,0.1786,0.3571,0.2143,0.2857,0.25,0.25,0.2857,0.1786,0.2857,0.1071,0.25,0.0357],[0.2857,0.5357,0.2143,0.4643,0.2143,0.3929,0.25,0.3214,0.2857,0.2857,0.3214,0.2143,0.3214,0.1429,0.2857,0.0714,0.25,0.0357,0.1786,0.0]]],"~":[0.8571,[[0.1071,0.4643,0.1071,0.5357,0.1429,0.6429,0.2143,0.6786,0.2857,0.6786,0.3571,0.6429,0.5,0.5357,0.5714,0.5,0.6429,0.5,0.7143,0.5357,0.75,0.6071],[0.1071,0.5357,0.1429,0.6071,0.2143,0.6429,0.2857,0.6429,0.3571,0.6071,0.5,0.5,0.5714,0.4643,0.6429,0.4643,0.7143,0.5,0.75,0.6071,0.75,0.6786]]],"¡":[0.3571,[[0.1786,0.25,0.1786,0.75],[0.1786,0.9286,0.2143,0.9643,0.1786,1.0,0.1429,0.9643,0.1786,0.9286]]],"¿":[0.6429,[[0.5357,0.4286,0.5357,0.3929,0.4999,0.3214,0.4642,0.2857,0.3928,0.25,0.2499,0.25,0.1785,0.2857,0.1428,0.3214,0.1071,0.3929,0.1071,0.4643,0.1428,0.5357,0.1785,0.5714,0.3214,0.6429,0.3214,0.75],[0.3214,0.9286,0.3571,0.9643,0.3214,1.0,0.2857,0.9643,0.3214,0.9286]]],"Á":[0.6429,[[0.3214,1.0,0.0357,0.25],[0.3214,1.0,0.6071,0.25],[0.1429,0.5,0.5,0.5],[0.3214,1.2129,0.2857,1.2486,0.3214,1.2843,0.3571,1.2486,0.3571,1.1772,0.3214,1.1057,0.2857,1.07]]],"É":[0.6786,[[0.1429,1.0,0.1429,0.25],[0.1429,1.0,0.6071,1.0],[0.1429,0.6429,0.4286,0.6429],[0.1429,0.25,0.6071,0.25],[0.375,1.2129,0.3393,1.2486,0.375,1.2843,0.4107,1.2486,0.4107,1.1772,0.375,1.1057,0.3393,1.07]]],"Í":[0.2857,[[0.1429,1.0,0.1429,0.25],[0.1429,1.2129,0.1072,1.2486,0.1429,1.2843,0.1786,1.2486,0.1786,1.1772,0.1429,1.1057,0.1072,1.07]]],"Ñ":[0.7857,[[0.1429,1.0,0.1429,0.25],[0.1429,1.0,0.6429,0.25],[0.6429,1.0,0.6429,0.25],[0.1929,1.07,0.1929,1.1414,0.2152,1.2486,0.2596,1.2843,0.304,1.2843,0.3484,1.2486,0.4374,1.1414,0.4818,1.1057,0.5263,1.1057,0.5707,1.1414,0.5929,1.2128],[0.1929,1.1414,0.2152,1.2128,0.2596,1.2486,0.304,1.2486,0.3484,1.2128,0.4374,1.1057,0.4818,1.07,0.5263,1.07,0.5707,1.1057,0.5929,1.2128,0.5929,1.2843]]],"Ó":[0.7857,[[0.3214,1.0,0.25,0.9643,0.1786,0.8929,0.1429,0.8214,0.1071,0.7143,0.1071,0.5357,0.1429,0.4286,0.1786,0.3571,0.25,0.2857,0.3214,0.25,0.4643,0.25,0.5357,0.2857,0.6071,0.3571,0.6429,0.4286,0.6786,0.5357,0.6786,0.7143,0.6429,0.8214,0.6071,0.8929,0.5357,0.9643,0.4643,1.0,0.3214,1.0],[0.3929,1.2129,0.3571,1.2486,0.3929,1.2843,0.4285,1.2486,0.4285,1.1772,0.3929,1.1057,0.3571,1.07]]],"Ú":[0.7857,[[0.1429,1.0,0.1429,0.4643,0.1786,0.3571,0.25,0.2857,0.3571,0.25,0.4286,0.25,0.5357,0.2857,0.6071,0.3571,0.6429,0.4643,0.6429,1.0],[0.3929,1.2129,0.3572,1.2486,0.3929,1.2843,0.4286,1.2486,0.4286,1.1772,0.3929,1.1057,0.3572,1.07]]],"Ü":[0.7857,[[0.1429,1.0,0.1429,0.4643,0.1786,0.3571,0.25,0.2857,0.3571,0.25,0.4286,0.25,0.5357,0.2857,0.6071,0.3571,0.6429,0.4643,0.6429,1.0],[0.25,1.32,0.25,1.07],[0.5357,1.32,0.5357,1.07]]],"á":[0.6786,[[0.5357,0.75,0.5357,0.25],[0.5357,0.6429,0.4643,0.7143,0.3929,0.75,0.2857,0.75,0.2143,0.7143,0.1429,0.6429,0.1071,0.5357,0.1071,0.4643,0.1429,0.3571,0.2143,0.2857,0.2857,0.25,0.3929,0.25,0.4643,0.2857,0.5357,0.3571],[0.3214,0.9629,0.2857,0.9986,0.3214,1.0343,0.3571,0.9986,0.3571,0.9272,0.3214,0.8557,0.2857,0.82]]],"é":[0.6429,[[0.1071,0.5357,0.5357,0.5357,0.5357,0.6071,0.5,0.6786,0.4643,0.7143,0.3929,0.75,0.2857,0.75,0.2143,0.7143,0.1429,0.6429,0.1071,0.5357,0.1071,0.4643,0.1429,0.3571,0.2143,0.2857,0.2857,0.25,0.3929,0.25,0.4643,0.2857,0.5357,0.3571],[0.3214,0.9629,0.2857,0.9986,0.3214,1.0343,0.3571,0.9986,0.3571,0.9272,0.3214,0.8557,0.2857,0.82]]],"í":[0.2857,[[0.1429,0.75,0.1429,0.25],[0.1429,1.2486,0.1072,1.2843,0.1429,1.32,0.1786,1.2843,0.1786,1.2129,0.1429,1.1414,0.1072,1.1057]]],"ñ":[0.6786,[[0.1429,0.75,0.1429,0.25],[0.1429,0.6071,0.25,0.7143,0.3214,0.75,0.4286,0.75,0.5,0.7143,0.5357,0.6071,0.5357,0.25],[0.1822,0.82,0.1822,0.8914,0.1997,0.9986,0.2346,1.0343,0.2695,1.0343,0.3044,0.9986,0.3742,0.8914,0.4091,0.8557,0.4441,0.8557,0.479,0.8914,0.4964,0.9628],[0.1822,0.8914,0.1997,0.9628,0.2346,0.9986,0.2695,0.9986,0.3044,0.9628,0.3742,0.8557,0.4091,0.82,0.4441,0.82,0.479,0.8557,0.4964,0.9628,0.4964,1.0343]]],"ó":[0.6786,[[0.2857,0.75,0.2143,0.7143,0.1429,0.6429,0.1071,0.5357,0.1071,0.4643,0.1429,0.3571,0.2143,0.2857,0.2857,0.25,0.3929,0.25,0.4643,0.2857,0.5357,0.3571,0.5714,0.4643,0.5714,0.5357,0.5357,0.6429,0.4643,0.7143,0.3929,0.75,0.2857,0.75],[0.3393,0.9629,0.3035,0.9986,0.3393,1.0343,0.375,0.9986,0.375,0.9272,0.3393,0.8557,0.3035,0.82]]],"ú":[0.6786,[[0.1429,0.75,0.1429,0.3929,0.1786,0.2857,0.25,0.25,0.3571,0.25,0.4286,0.2857,0.5357,0.3929],[0.5357,0.75,0.5357,0.25],[0.3393,0.9629,0.3036,0.9986,0.3393,1.0343,0.375,0.9986,0.375,0.9272,0.3393,0.8557,0.3036,0.82]]],"ü":[0.6786,[[0.1429,0.75,0.1429,0.3929,0.1786,0.2857,0.25,0.25,0.3571,0.25,0.4286,0.2857,0.5357,0.3929],[0.5357,0.75,0.5357,0.25],[0.1964,1.07,0.1964,0.82],[0.4821,1.07,0.4821,0.82]]]};
+/* GLIFOS-END */
+var ESPANOL_COMPUESTO = 'áéíóúüñÁÉÍÓÚÜÑ¡¿';
+var AVANCE_NO_EMBEBIDO = 0.6; /* x tamaño: hueco visible de la marca */
+function glifoPreview(ch) { return GLIFOS_FUTURAL[ch] || null; }
+/* Como TextEngine.text_width: máximo x de los trazos (el espacio final
+   no deja tinta y no cuenta); 0 si no hay trazos. */
+function anchoTextoPreview(texto, tam) {
+  var cursor = 0, maxX = 0, hay = false;
+  for (var ch of texto) {
+    var g = glifoPreview(ch);
+    if (!g) { cursor += AVANCE_NO_EMBEBIDO * tam; continue; }
+    g[1].forEach(function (t) {
+      for (var j = 0; j < t.length; j += 2) {
+        hay = true;
+        var x = cursor + t[j] * tam;
+        if (x > maxX) maxX = x;
+      }
+    });
+    cursor += g[0] * tam;
+  }
+  return hay ? maxX : 0;
+}
+function anchoEspacioPreview(tam) {
+  var sp = anchoTextoPreview('x b', tam) - anchoTextoPreview('xb', tam);
+  return Math.max(sp, tam * 0.5);
+}
+/* Puerto de TextEngine.wrap: tolerancia en las mismas unidades que
+   anchoMax/tam (en mm es 0.1, como en el motor). */
+function envolverPreview(palabras, anchoMax, tam, tolerancia) {
+  if (!palabras.length) return [];
+  var sp = anchoEspacioPreview(tam);
+  var limite = anchoMax + (tolerancia === undefined ? 0.1 : tolerancia);
+  var lineas = [], cur = [], curW = 0;
+  palabras.forEach(function (word) {
+    var w = anchoTextoPreview(word, tam);
+    if (w > limite) {
+      if (cur.length) lineas.push(cur);
+      var partes = [''];
+      for (var ch of word) {
+        if (partes[partes.length - 1] &&
+            anchoTextoPreview(partes[partes.length - 1] + ch, tam) > limite) {
+          partes.push(ch);
+        } else {
+          partes[partes.length - 1] += ch;
+        }
+      }
+      partes.slice(0, -1).forEach(function (p) { lineas.push([p]); });
+      cur = [partes[partes.length - 1]];
+      curW = anchoTextoPreview(cur[0], tam);
+      return;
+    }
+    if (!cur.length) { cur = [word]; curW = w; return; }
+    var needed = sp + w;
+    if (curW + needed > limite ||
+        anchoTextoPreview(cur.concat([word]).join(' '), tam) > limite) {
+      lineas.push(cur); cur = [word]; curW = w;
+    } else {
+      cur.push(word); curW += needed;
+    }
+  });
+  if (cur.length) lineas.push(cur);
+  return lineas;
+}
+/* Texto del bloque como en bloques.py (_texto_bloque): lista con
+   guion, no con viñeta de navegador. */
+function textoBloquePreview(b) {
+  if (b.tipo === 'lista') {
+    var items = Array.isArray(b.contenido) ? b.contenido : [b.contenido];
+    return items.map(function (x) { return '- ' + x; }).join('\n');
+  }
+  if (Array.isArray(b.contenido)) return b.contenido.join('\n');
+  return b.contenido || '';
+}
+function altoRenglonPreview(b, perfil) {
+  var tam = (b.estilo && b.estilo.tamano) || 26;
+  if (b.tipo === 'titulo') return 1.4 * tam;
+  if (b.tipo === 'parrafo' || b.tipo === 'lista' || b.tipo === 'cita') {
+    var esp = perfil && perfil.parrafo && perfil.parrafo.espacio_renglones;
+    return 1.2 * tam + (typeof esp === 'number' ? esp : 6);
+  }
+  return 1.2 * tam;
+}
+/* Líneas como bloques.py: código sin envolver; el resto envuelto al
+   ancho de la caja (max_width) por párrafo. */
+function lineasBloquePreview(b, perfil, tolerancia) {
+  var texto = textoBloquePreview(b);
+  var tam = (b.estilo && b.estilo.tamano) || 26;
+  if (b.tipo === 'codigo') return texto.split('\n');
+  var lineas = [];
+  texto.split('\n').forEach(function (parrafo) {
+    if (b.ancho > 0 && parrafo.trim()) {
+      envolverPreview(parrafo.split(/\s+/).filter(Boolean),
+                      b.ancho, tam, tolerancia)
+        .forEach(function (w) { lineas.push(w.join(' ')); });
+    } else {
+      lineas.push(parrafo);
+    }
+  });
+  return lineas;
+}
+function fmtPreview(n) { return Math.round(n * 100) / 100; }
+/* SVG del bloque en unidades de página (viewBox = caja): primera
+   línea con la cima de mayúscula en el borde superior y base a
+   0.75*tamaño, como _segmentos_sin_recorte; alineación como
+   TextEngine.segments (dx según ancho real de la línea). Devuelve
+   también faltantes (no embebidos, marcados) y compuestos (español). */
+function svgBloquePreview(b, perfil, tolerancia) {
+  var tam = (b.estilo && b.estilo.tamano) || 26;
+  var lh = altoRenglonPreview(b, perfil);
+  var faltantes = [], compuestos = [];
+  function anotar(lista, ch) { if (lista.indexOf(ch) < 0) lista.push(ch); }
+  var paths = '';
+  if (b.tipo === 'separador') {
+    paths = '<path d="M0 ' + fmtPreview(b.alto / 2) +
+            'L' + fmtPreview(b.ancho) + ' ' + fmtPreview(b.alto / 2) + '"/>';
+  } else {
+    var alin = (b.estilo && b.estilo.alineacion) || 'left';
+    lineasBloquePreview(b, perfil, tolerancia).forEach(function (linea, i) {
+      if (!linea.trim()) return;
+      var tw = anchoTextoPreview(linea, tam);
+      var dx = 0;
+      if (b.ancho > 0) {
+        if (alin === 'center') dx = Math.max(0, (b.ancho - tw) / 2);
+        else if (alin === 'right') dx = Math.max(0, b.ancho - tw);
+      }
+      var cursor = dx;
+      for (var ch of linea) {
+        var g = glifoPreview(ch);
+        if (!g) {
+          anotar(faltantes, ch);
+          var w = AVANCE_NO_EMBEBIDO * tam, y0 = i * lh;
+          paths += '<path class="no-embebido" d="M' + fmtPreview(cursor) +
+            ' ' + fmtPreview(y0) + 'h' + fmtPreview(w) + 'v' +
+            fmtPreview(tam) + 'h' + fmtPreview(-w) + 'Z' +
+            'M' + fmtPreview(cursor) + ' ' + fmtPreview(y0) +
+            'L' + fmtPreview(cursor + w) + ' ' + fmtPreview(y0 + tam) +
+            'M' + fmtPreview(cursor + w) + ' ' + fmtPreview(y0) +
+            'L' + fmtPreview(cursor) + ' ' + fmtPreview(y0 + tam) + '"/>';
+          cursor += w;
+          continue;
+        }
+        if (ESPANOL_COMPUESTO.indexOf(ch) >= 0) anotar(compuestos, ch);
+        g[1].forEach(function (t) {
+          var d = '';
+          for (var j = 0; j < t.length; j += 2) {
+            d += (j === 0 ? 'M' : 'L') + fmtPreview(cursor + t[j] * tam) +
+                 ' ' + fmtPreview(i * lh + tam - t[j + 1] * tam);
+          }
+          paths += '<path d="' + d + '"/>';
+        });
+        cursor += g[0] * tam;
+      }
+    });
+  }
+  var svg = '<svg viewBox="0 0 ' + fmtPreview(b.ancho) + ' ' +
+    fmtPreview(b.alto) + '" width="100%" height="100%" ' +
+    'preserveAspectRatio="none" stroke-width="' +
+    fmtPreview(Math.max(0.8, tam * 0.045)) + '" aria-hidden="true">' +
+    paths + '</svg>';
+  return {svg: svg, faltantes: faltantes, compuestos: compuestos};
+}
 /* PURE-END */
 
 var canvas = document.getElementById('canvas');
@@ -315,9 +517,12 @@ var calibracion = {activa: false, hoja_ancho_mm: null, hoja_alto_mm: null,
                    dpi_x: null, dpi_y: null,
                    dpi_archivo_x: null, dpi_archivo_y: null,
                    imagen_ancho_px: null,
-                   imagen_alto_px: null, origen_x_mm: -20.45,
-                   origen_y_mm: -34.7, escala_x: 1, escala_y: 1,
+                   imagen_alto_px: null, origen_x_mm: 0,
+                   origen_y_mm: 0, escala_x: 1, escala_y: 1,
                    opacidad: 0.45, origen_confirmado: false};
+/* true si el usuario tecleó el origen a mano: la propuesta centrada ya
+   no lo sobrescribe al cambiar hoja/escala (solo desmarca confirmación). */
+var origenManual = false;
 
 function profileDefault() {
   return {
@@ -361,12 +566,6 @@ function esc(s) {
     return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c];
   });
 }
-function display(b) {
-  if (Array.isArray(b.contenido)) {
-    return b.contenido.map(function (x) { return '\u2022 ' + x; }).join('\n');
-  }
-  return b.contenido;
-}
 var HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 function render() {
   var pg = perfil.pagina;
@@ -384,6 +583,7 @@ function render() {
     areaUtil.style.display = 'none';
   }
   canvas.querySelectorAll('.block').forEach(function (el) { el.remove(); });
+  var faltantesTodos = [], compuestosTodos = [];
   blocks.forEach(function (b) {
     var el = document.createElement('div');
     el.className = 'block ' + b.tipo + (b.id === selected ? ' sel' : '') +
@@ -391,11 +591,23 @@ function render() {
     el.style.left = b.x + 'px'; el.style.top = b.y + 'px';
     el.style.width = b.ancho + 'px'; el.style.height = b.alto + 'px';
     el.style.transform = 'rotate(' + b.rotacion + 'deg) scale(' + b.escala + ')';
-    if (b.estilo && b.estilo.tamano) el.style.fontSize = b.estilo.tamano + 'px';
     el.dataset.id = b.id;
+    /* Tolerancia de wrap del motor (0.1 mm) en unidades de página. */
+    var preview = svgBloquePreview(
+      b, perfil, 0.1 / ((b.escala || 1) * tr.sy));
+    preview.faltantes.forEach(function (ch) {
+      if (faltantesTodos.indexOf(ch) < 0) faltantesTodos.push(ch);
+    });
+    preview.compuestos.forEach(function (ch) {
+      if (compuestosTodos.indexOf(ch) < 0) compuestosTodos.push(ch);
+    });
+    if (preview.faltantes.length) {
+      el.title = 'No embebido en la vista previa: ' +
+                 preview.faltantes.join(' ');
+    }
     var txt = document.createElement('div');
     txt.className = 'txt';
-    txt.textContent = display(b);
+    txt.innerHTML = preview.svg;
     el.appendChild(txt);
     if (b.id === selected) {
       var tam = 14 / (b.escala || 1);
@@ -413,6 +625,19 @@ function render() {
     }
     canvas.appendChild(el);
   });
+  var aviso = document.getElementById('preview-aviso');
+  var textos = [];
+  if (faltantesTodos.length) {
+    textos.push('No embebido en la vista previa (caja roja): ' +
+                faltantesTodos.join(' ') + '.');
+  }
+  if (compuestosTodos.length) {
+    textos.push('Español compuesto en la vista previa (' +
+                compuestosTodos.join(' ') + '): futural no lo trae y el ' +
+                'motor sans lo omite en G-code; con fuente propia que ' +
+                'tenga esos glifos sí sale.');
+  }
+  aviso.textContent = textos.join(' ');
   actualizarInfoCalibracion(tr);
   actualizarLecturaMm(tr);
 }
@@ -470,7 +695,17 @@ function numONulo(id) {
   var v = parseFloat(document.getElementById(id).value);
   return isFinite(v) ? v : null;
 }
-function leerCalibracion() {
+function sincronizarOrigen() {
+  document.getElementById('cal-origen-x').value = calibracion.origen_x_mm;
+  document.getElementById('cal-origen-y').value = calibracion.origen_y_mm;
+  document.getElementById('cal-origen-confirmado').checked =
+    !!calibracion.origen_confirmado;
+}
+/* campo: qué cambió ('activa', 'hoja', 'origen', 'escala',
+   'confirmado', 'opacidad'). Todo cambio salvo confirmar/opacidad
+   desmarca la confirmación del origen (E3); si el origen sigue siendo
+   la propuesta (no tecleado a mano), hoja/escala lo recentran. */
+function leerCalibracion(campo) {
   calibracion.activa = document.getElementById('cal-activa').checked;
   calibracion.hoja_ancho_mm = numONulo('cal-hoja-ancho');
   calibracion.hoja_alto_mm = numONulo('cal-hoja-alto');
@@ -483,7 +718,24 @@ function leerCalibracion() {
   calibracion.origen_confirmado = document.getElementById('cal-origen-confirmado').checked;
   calibracion.opacidad = parseFloat(
     document.getElementById('cal-opacidad').value);
+  if (campo === 'origen') origenManual = true;
+  if ((campo === 'hoja' || campo === 'escala' || campo === 'activa') &&
+      !origenManual && aplicarPropuestaOrigen(calibracion)) {
+    sincronizarOrigen();
+  }
+  if (campo && campo !== 'confirmado' && campo !== 'opacidad') {
+    invalidarConfirmacionOrigen(calibracion);
+    document.getElementById('cal-origen-confirmado').checked = false;
+  }
   render();
+}
+function proponerOrigen() {
+  origenManual = false;
+  leerCalibracion('hoja');
+  if (!hojaMm(calibracion)) {
+    alert('Activa la calibración y escribe el tamaño de la hoja en ' +
+          'mm o los DPI del escaneo para proponer el origen centrado.');
+  }
 }
 function sincronizarCalibracion() {
   function poner(id, v) {
@@ -504,10 +756,17 @@ function sincronizarCalibracion() {
 function cargarFondo() {
   var f = document.getElementById('bg-file').files[0];
   if (!f) return;
+  /* Escaneo nuevo = hoja nueva: propuesta centrada y sin confirmar. */
+  origenManual = false;
+  invalidarConfirmacionOrigen(calibracion);
+  document.getElementById('cal-origen-confirmado').checked = false;
   f.arrayBuffer().then(function (buf) {
     var dpi = dpiDesdeBytes(new Uint8Array(buf));
     calibracion.dpi_archivo_x = dpi ? dpi.x : null;
     calibracion.dpi_archivo_y = dpi ? dpi.y : null;
+    if (!origenManual && aplicarPropuestaOrigen(calibracion)) {
+      sincronizarOrigen();
+    }
     render();
   }).catch(function () { /* sin DPI de archivo: mm/manual */ });
   var url = URL.createObjectURL(f);
@@ -517,6 +776,9 @@ function cargarFondo() {
     ajustarPaginaAImagen(perfil, blocks, bg.naturalWidth, bg.naturalHeight);
     calibracion.activa = true;
     document.getElementById('cal-activa').checked = true;
+    if (!origenManual && aplicarPropuestaOrigen(calibracion)) {
+      sincronizarOrigen();
+    }
     render();
   };
   bg.src = url;
@@ -529,6 +791,9 @@ function quitarFondo() {
   calibracion.imagen_alto_px = null;
   calibracion.dpi_archivo_x = null;
   calibracion.dpi_archivo_y = null;
+  origenManual = false;
+  invalidarConfirmacionOrigen(calibracion);
+  document.getElementById('cal-origen-confirmado').checked = false;
   render();
 }
 
@@ -803,6 +1068,11 @@ function loadJSON(txt) {
       calibracion = Object.assign({}, calibracion, d.calibracion);
       sincronizarCalibracion();
     }
+    /* Layout importado: su origen no se sobrescribe, pero la
+       confirmación no viaja como válida; hay que reconfirmar. */
+    origenManual = true;
+    invalidarConfirmacionOrigen(calibracion);
+    document.getElementById('cal-origen-confirmado').checked = false;
     selected = null; render(); updateSelPanel();
   } catch (e) { alert('JSON invalido: ' + e.message); }
 }
