@@ -596,6 +596,8 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
     ttk.Entry(barra2, textvariable=escala_y_var, width=6).pack(side="left", padx=(2, 0))
     origen_confirmado_var = tk.BooleanVar(value=False)
     ttk.Checkbutton(barra2, text="Confirmo origen", variable=origen_confirmado_var).pack(side="left", padx=(8, 0))
+    lbl_origen_estado = ttk.Label(barra2, text="")
+    lbl_origen_estado.pack(side="left", padx=(6, 0))
 
     def desmarcar_origen():
         origen_confirmado_var.set(False)
@@ -653,21 +655,35 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
         if not estado["guia_mm_manual"]:
             fijar_guia_confirmada(False)
 
-    def proponer_origen():
-        """M2: propone el origen sin pisar una calibración manual."""
-        if estado["origen_manual"]:
-            return
+    def proponer_origen(forzar=False):
+        """Propone el origen centrado; ``forzar`` reemplaza uno manual.
+
+        Solo se aplica tras validar hoja y escalas; si son inválidas,
+        conserva íntegramente el origen actual.
+        """
+        if estado["origen_manual"] and not forzar:
+            return False
         ancho = _numero_campo(ancho_var)
         alto = _numero_campo(alto_var)
         escala_x = _numero_campo(escala_x_var)
         escala_y = _numero_campo(escala_y_var)
-        if None in (ancho, alto, escala_x, escala_y):
-            return
+        if (None in (ancho, alto, escala_x, escala_y)
+                or ancho <= 0 or alto <= 0
+                or escala_x <= 0 or escala_y <= 0):
+            if forzar:
+                lbl_origen_estado.config(
+                    text="No se puede proponer: revisa hoja y escalas.")
+            return False
         try:
             origen_x, origen_y = origen_propuesto(
                 ancho, alto, escala_x, escala_y)
         except ValueError:
-            return
+            if forzar:
+                lbl_origen_estado.config(
+                    text="No se puede proponer: revisa hoja y escalas.")
+            return False
+        # Solo ahora se abandona el origen manual: propuesta válida.
+        estado["origen_manual"] = False
         estado["actualizando"] = True
         try:
             origen_x_var.set(f"{origen_x:.3f}")
@@ -675,6 +691,14 @@ def construir_pestana_coordenadas(parent, tk, ttk, filedialog, messagebox):
         finally:
             estado["actualizando"] = False
         desmarcar_origen()
+        lbl_origen_estado.config(text="")
+        return True
+
+    ttk.Button(
+        barra2,
+        text="Proponer origen centrado",
+        command=lambda: proponer_origen(forzar=True),
+    ).pack(side="left", padx=(6, 0))
 
     def on_origen_manual(*_args):
         if estado["actualizando"]:

@@ -534,6 +534,25 @@ class E7PestanaCoordenadasTkTest(unittest.TestCase):
         self.assertAlmostEqual(ox, 12.5, places=3)
         self.assertEqual(self._var_check("Confirmo origen"), 0)
 
+    def test_boton_proponer_origen_reemplaza_origen_manual(self):
+        entradas = self._entradas()
+        ancho, alto = entradas[0], entradas[1]
+        origen_x, origen_y = entradas[2], entradas[3]
+        self._poner(ancho, "215.9")
+        self._poner(alto, "279.4")
+        self._poner(origen_x, "12.5")
+        self._poner(origen_y, "34.5")
+        self.assertEqual(self._var_check("Confirmo origen"), 0)
+        self._check("Confirmo origen").invoke()
+        self.assertEqual(self._var_check("Confirmo origen"), 1)
+        self._boton("Proponer origen centrado").invoke()
+        self.root.update()
+        ox = float(self.root.getvar(origen_x.cget("textvariable")))
+        oy = float(self.root.getvar(origen_y.cget("textvariable")))
+        self.assertAlmostEqual(ox, (175.0 - 215.9) / 2.0, places=3)
+        self.assertAlmostEqual(oy, (210.0 - 279.4) / 2.0, places=3)
+        self.assertEqual(self._var_check("Confirmo origen"), 0)
+
     def test_hoja_invalida_desmarca_y_bloquea(self):
         entradas = self._entradas()
         ancho = entradas[0]
