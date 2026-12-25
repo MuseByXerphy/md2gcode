@@ -328,10 +328,8 @@ parámetros, generar PDF), Lienzo en vivo y Coordenadas.
 - Límites de la vista previa HTML (E4): es futural/`sans`, no la fuente
   propia que luego use `--font-path`. El español (á é í ó ú ü ñ ¡ ¿) se
   compone en la vista previa desde base + diacrítico futural porque
-  futural no lo trae; ojo, el motor `sans` hoy omite esos caracteres en
-  el G-code (con fuente propia que los tenga sí salen) y el editor lo
-  avisa. Carácter fuera del juego embebido (ASCII + ese español) se
-  marca con caja roja y ocupa un hueco visible, así que con esos
-  caracteres —o con español— el wrap de la vista previa puede diferir
-  del G-code `sans`, que los omite. Sin jitter en la vista previa,
+  futural no lo trae; el motor `sans` lo compone igual en G-code y
+  PDF, y cualquier carácter sin glifo aborta con error claro sin
+  escribir salida. Carácter fuera del juego embebido (ASCII + ese
+  español) se marca con caja roja y ocupa un hueco visible. Sin jitter en la vista previa,
   igual que en la ruta de bloques sin `--human-jitter`.

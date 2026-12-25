@@ -305,11 +305,17 @@ class E7BloqueoPuroTest(unittest.TestCase):
     def test_bloqueo_gcode(self):
         from md2gcode.editor_vistas import bloqueo_gcode_coordenadas
         baja = {"tipo": "imagen", "dpi": (72, 72)}
+        # M1: sin mm escritos bloquea aunque se confirme.
+        self.assertIn("escribe el ancho",
+                      bloqueo_gcode_coordenadas(baja, True, True))
         self.assertIn("sin confirmar",
-                      bloqueo_gcode_coordenadas(baja, False, True))
+                      bloqueo_gcode_coordenadas(baja, False, True,
+                                                guia_mm_escrito=True))
         self.assertIn("origen",
-                      bloqueo_gcode_coordenadas(baja, True, False))
-        self.assertIsNone(bloqueo_gcode_coordenadas(baja, True, True))
+                      bloqueo_gcode_coordenadas(baja, True, False,
+                                                guia_mm_escrito=True))
+        self.assertIsNone(bloqueo_gcode_coordenadas(
+            baja, True, True, guia_mm_escrito=True))
         self.assertIsNone(bloqueo_gcode_coordenadas(None, True, True))
         self.assertIn("origen",
                       bloqueo_gcode_coordenadas(None, True, False))
@@ -469,31 +475,64 @@ class E7PestanaCoordenadasTkTest(unittest.TestCase):
             self.assertEqual(self._var_check("Confirmo tamaño guía (mm)"), 0)
             self.assertEqual(self._var_check("Confirmo origen"), 0)
 
-            # Campo al centro de la hoja y origen confirmado: aun así
-            # no genera hasta confirmar los mm de la guía.
+            # M1: sin mm escritos el clic no crea campos y confirmar
+            # las casillas no basta para generar.
+            entradas = self._entradas()
+            self.assertEqual(
+                self.root.getvar(entradas[0].cget("textvariable")), "")
+            self.assertEqual(
+                self.root.getvar(entradas[1].cget("textvariable")), "")
             canvas = self._widgets("Canvas")[0]
-            # Dentro de la hoja dibujada (margen 24 px, escala ~1.7).
             canvas.event_generate(
                 "<Button-1>", x=124, y=canvas.winfo_height() // 2)
             self.root.update()
+            self.assertEqual(self._widgets("Listbox")[0].size(), 0)
+            self._check("Confirmo tamaño guía (mm)").invoke()
+            self.assertEqual(self._var_check("Confirmo tamaño guía (mm)"), 0)
             self._check("Confirmo origen").invoke()
             self._boton("Generar G-code...").invoke()
-            self.assertTrue(self.errores)
-            self.assertIn("sin confirmar", self.errores[-1][1])
             self.assertEqual(self.guardados, [])
             self.assertFalse(salida.exists())
 
-            # Escribir mm (desmarca ambas) y confirmar las dos: genera.
-            entradas = self._entradas()
+            # Escribir mm (desmarca ambas), clic al centro, confirmar
+            # las dos: genera.
             self._poner(entradas[0], "210")
             self._poner(entradas[1], "297")
             self.assertEqual(self._var_check("Confirmo origen"), 0)
+            canvas.event_generate(
+                "<Button-1>", x=124, y=canvas.winfo_height() // 2)
+            self.root.update()
+            self.assertEqual(self._widgets("Listbox")[0].size(), 1)
             self._check("Confirmo tamaño guía (mm)").invoke()
             self._check("Confirmo origen").invoke()
             self._boton("Generar G-code...").invoke()
             self.root.update()
             self.assertTrue(salida.exists(), self.errores)
             self.assertIn("G1", salida.read_text(encoding="utf-8"))
+
+    def test_origen_propuesto_y_preservacion_manual(self):
+        entradas = self._entradas()
+        origen_x, origen_y = entradas[2], entradas[3]
+        escala_x = entradas[4]
+        self._poner(entradas[0], "215.9")
+        self._poner(entradas[1], "279.4")
+        ox = float(self.root.getvar(origen_x.cget("textvariable")))
+        oy = float(self.root.getvar(origen_y.cget("textvariable")))
+        self.assertAlmostEqual(ox, -20.45, places=3)
+        self.assertAlmostEqual(oy, -34.7, places=3)
+        self.assertEqual(self._var_check("Confirmo origen"), 0)
+
+        # Cambiar escala recalcula si el origen no es manual.
+        self._poner(escala_x, "0.5")
+        ox = float(self.root.getvar(origen_x.cget("textvariable")))
+        self.assertAlmostEqual(ox, (175 - 215.9 * 0.5) / 2, places=3)
+
+        # Edición manual: no debe sobrescribirse posteriormente.
+        self._poner(origen_x, "12.5")
+        self._poner(escala_x, "0.75")
+        ox = float(self.root.getvar(origen_x.cget("textvariable")))
+        self.assertAlmostEqual(ox, 12.5, places=3)
+        self.assertEqual(self._var_check("Confirmo origen"), 0)
 
     def test_hoja_invalida_desmarca_y_bloquea(self):
         entradas = self._entradas()

@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import unicodedata
 from dataclasses import dataclass
 
 from .escritura_atomica import escribir_texto_atomico
@@ -296,6 +297,7 @@ def validar_campo(campo: dict) -> dict:
     texto = campo["text"]
     if not isinstance(texto, str):
         raise ValueError("text debe ser una cadena")
+    texto = unicodedata.normalize("NFC", texto)
 
     size = _numero(campo["size"], "size")
     if not (SIZE_MIN <= size <= SIZE_MAX):

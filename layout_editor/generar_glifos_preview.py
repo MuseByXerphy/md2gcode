@@ -10,13 +10,10 @@ línea base en 0.25, cima de mayúscula en 1.0). Multiplicar por el
 tamaño da los mismos puntos que ``TextEngine.segments`` sin jitter.
 
 ASCII imprimible (32-126) viene tal cual del paquete. El español
-(á é í ó ú ü ñ y mayúsculas, ¡ ¿) NO existe en futural: el motor
-``sans`` lo omite en silencio al generar. Aquí se compone desde trazos
-futural (base + acento de ``'``, diéresis de ``"``, tilde de ``~``
-reescalada, ¡/¿ girando !/? 180°) para que la vista previa muestre el
-texto que el usuario escribió; eso no significa que el G-code ``sans``
-lo trace hoy (con fuente propia sí, si trae esos glifos). El editor lo
-avisa y la documentación lo deja como límite conocido.
+(á é í ó ú ü ñ y mayúsculas, ¡ ¿) NO existe en futural. Aquí se
+compone desde trazos futural (base + acento de ``'``, diéresis de
+``"``, tilde de ``~`` reescalada, ¡/¿ girando !/? 180°), igual que
+compone el motor ``sans`` en ``md2gcode/bloques.py`` para G-code/PDF.
 
 Uso: ``python layout_editor/generar_glifos_preview.py [--check]``
 reescribe la sección entre GLIFOS-BEGIN/GLIFOS-END de editor.html, o

@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import json
 import math
+import unicodedata
 from pathlib import Path
 
 from .escritura_atomica import escribir_bytes_atomico, escribir_texto_atomico
@@ -62,6 +63,193 @@ _PERFIL_DEFECTO = {
 _ESTILO_DEFECTO = {"fuente": "sans", "tamano": 26.0,
                    "alineacion": "left", "sangria": 0.0}
 _TOL_MM = 0.01
+
+# Español compuesto para la fuente sans (futural): carácter -> (base,
+# diacrítico). Mismos trazos que generar_glifos_preview.py, para que
+# el motor trace ñ/á/é/í/ó/ú/ü y mayúsculas acentuadas igual que la
+# vista previa (futural no los trae y el motor los omitía en silencio).
+_ESPANOL = {
+    "á": ("a", "agudo"), "é": ("e", "agudo"), "í": ("i", "agudo_sin_punto"),
+    "ó": ("o", "agudo"), "ú": ("u", "agudo"), "ü": ("u", "dieresis"),
+    "ñ": ("n", "tilde"),
+    "Á": ("A", "agudo"), "É": ("E", "agudo"), "Í": ("I", "agudo"),
+    "Ó": ("O", "agudo"), "Ú": ("U", "agudo"), "Ü": ("U", "dieresis"),
+    "Ñ": ("N", "tilde"),
+    "¡": ("!", "invertido"), "¿": ("?", "invertido"),
+}
+
+
+def _caja_trazos(trazos):
+    """(x0, x1, y0, y1) de una lista de trazos [(x,y), ...]."""
+    xs = [p[0] for t in trazos for p in t]
+    ys = [p[1] for t in trazos for p in t]
+    return min(xs), max(xs), min(ys), max(ys)
+
+
+def _mover_trazos(trazos, dx, dy, escala_x=1.0, escala_y=1.0):
+    return [[(round(p[0] * escala_x + dx, 4),
+              round(p[1] * escala_y + dy, 4)) for p in t]
+            for t in trazos]
+
+
+def _diacritico_trazos(nombre, base_trazos, glifos):
+    """Trazos del diacrítico sobre la base, desde trazos futural."""
+    x0, x1, _y0, y1 = _caja_trazos(base_trazos)
+    centro = (x0 + x1) / 2.0
+    suelo = y1 + 0.07
+    if nombre in ("agudo", "agudo_sin_punto"):
+        fuente = glifos["'"]
+        fx0, fx1, fy0, _ = _caja_trazos(fuente)
+        return _mover_trazos(fuente, centro - (fx0 + fx1) / 2.0,
+                             suelo - fy0)
+    if nombre == "dieresis":
+        fuente = glifos['"']
+        fx0, fx1, fy0, _ = _caja_trazos(fuente)
+        return _mover_trazos(fuente, centro - (fx0 + fx1) / 2.0,
+                             suelo - fy0)
+    if nombre == "tilde":
+        fuente = glifos["~"]
+        fx0, fx1, fy0, _ = _caja_trazos(fuente)
+        ancho = max(0.3, (x1 - x0) * 0.8)
+        ex = ancho / (fx1 - fx0)
+        return _mover_trazos(fuente, centro - ancho / 2.0 - fx0 * ex,
+                             suelo - fy0, escala_x=ex)
+    raise ValueError(f"diacrítico desconocido: {nombre}")
+
+
+def _avance_sans(hf, ch, original):
+    """Avance de ch en futural: desplazamiento de una 'A' puesta detrás."""
+    origen_a = list(original(hf, "A"))[0][0][0]
+    base_count = len(list(original(hf, ch)))
+    ambos = list(original(hf, ch + "A"))
+    resto = ambos[base_count:]
+    if not resto:
+        return 0.0
+    return round(resto[0][0][0] - origen_a, 4)
+
+
+def _instalar_composicion_sans():
+    """Patchea HersheyFonts.strokes_for_text para componer español en futural.
+
+    Idempotente (marca en la clase). El parche solo compone cuando la
+    instancia es futural (se verifica contra la tabla capturada); para
+    otra fuente (serif/mono) delega sin tocar. Esto permite tener varias
+    fuentes en un mismo proceso sin mezclar acentos.
+    """
+    from HersheyFonts import HersheyFonts
+
+    if getattr(HersheyFonts, "_md2gcode_espanol", False):
+        return
+
+    _original = HersheyFonts.strokes_for_text
+
+    hf = HersheyFonts()
+    hf.load_default_font("futural")
+    hf.normalize_rendering(1.0)
+
+    ascii_trazos = {}
+    for codigo in range(32, 127):
+        ch = chr(codigo)
+        ascii_trazos[ch] = [list(t) for t in _original(hf, ch)
+                            if len(t) >= 2]
+
+    avances = {ch: _avance_sans(hf, ch, _original) for ch in ascii_trazos}
+
+    compuestos = {}
+    for ch, (base_ch, nombre) in _ESPANOL.items():
+        trazos_base = ascii_trazos.get(base_ch)
+        if not trazos_base:
+            continue
+        if nombre == "invertido":
+            x0, x1, y0, y1 = _caja_trazos(trazos_base)
+            compuestos[ch] = [
+                [(round(x0 + x1 - p[0], 4), round(y0 + y1 - p[1], 4))
+                 for p in t] for t in trazos_base]
+        else:
+            base = trazos_base
+            if nombre == "agudo_sin_punto":
+                base = [t for t in trazos_base
+                        if min(p[1] for p in t) < 0.75]
+            diac = _diacritico_trazos(nombre, base, ascii_trazos)
+            compuestos[ch] = base + diac
+        avances[ch] = avances[base_ch]
+
+    def _escala_instancia(inst):
+        """Escala de render de la instancia (normalize_rendering(cap_h)):
+        la cima de 'H' vale 1.0 en la tabla capturada."""
+        try:
+            ys = [p[1] for t in _original(inst, "H") for p in t]
+            return max(ys) if ys and max(ys) > 0 else 1.0
+        except Exception:
+            return 1.0
+
+    def _es_futural(inst, escala):
+        try:
+            for ch in "aegR":
+                trazos = [list(t) for t in _original(inst, ch)]
+                cache = ascii_trazos.get(ch) or []
+                if len(trazos) != len(cache):
+                    return False
+                for t, c in zip(trazos, cache):
+                    if len(t) != len(c):
+                        return False
+                    for p, q in zip(t, c):
+                        if abs(p[0] / escala - q[0]) > 1e-3 \
+                                or abs(p[1] / escala - q[1]) > 1e-3:
+                            return False
+            return True
+        except Exception:
+            return False
+
+    def strokes_for_text_con_espanol(self, texto):
+        if not any(ch in compuestos for ch in texto):
+            yield from _original(self, texto)
+            return
+        escala = _escala_instancia(self)
+        if not _es_futural(self, escala):
+            yield from _original(self, texto)
+            return
+        cursor = 0.0
+        for ch in texto:
+            if ch in compuestos:
+                for trazo in compuestos[ch]:
+                    yield [(p[0] * escala + cursor, p[1] * escala)
+                           for p in trazo]
+                cursor += avances[ch] * escala
+            else:
+                for trazo in _original(self, ch):
+                    yield [(p[0] + cursor, p[1]) for p in trazo]
+                cursor += avances.get(ch, 0.0) * escala
+
+    HersheyFonts.strokes_for_text = strokes_for_text_con_espanol
+    HersheyFonts._md2gcode_espanol = True
+
+
+def _chars_sin_glifo(eng, textos, size=10.0):
+    """Caracteres distintos (no espacio) que el motor no traza.
+
+    Traza cada carácter con el motor real; si no sale ningún segmento
+    (y no es espacio), el carácter se pierde: lo devuelve para que el
+    llamador aborte con mensaje claro. Es la comprobación definitiva:
+    lo que se valida es lo que el motor dibuja de verdad.
+    """
+    distintos = []
+    for texto, _ in textos:
+        for ch in texto:
+            if not ch.isspace() and ch not in distintos:
+                distintos.append(ch)
+    faltan = []
+    for ch in distintos:
+        try:
+            segs = list(eng.segments(ch, size, 0.0, 0.0, align="left",
+                                     cell_w=1e6, alto_pagina_mm=1e6,
+                                     min_y_mm=-1e6))
+        except Exception:
+            segs = []
+        if not segs:
+            faltan.append(ch)
+    return faltan
+
 
 
 def _numero(valor, nombre, bloque_id):
@@ -279,10 +467,14 @@ def _texto_bloque(b):
     contenido = b["contenido"]
     if b["tipo"] == "lista":
         items = contenido if isinstance(contenido, list) else [contenido]
-        return "\n".join(f"- {item}" for item in items)
-    if isinstance(contenido, list):
-        return "\n".join(contenido)
-    return contenido
+        texto = "\n".join(f"- {item}" for item in items)
+    elif isinstance(contenido, list):
+        texto = "\n".join(contenido)
+    else:
+        texto = contenido
+    # NFC como la vista previa: un acento descompuesto (NFD) compone al
+    # mismo glifo compuesto en vez de perderse o dar error.
+    return unicodedata.normalize("NFC", texto)
 
 
 def _alto_renglon_px(b, perfil):
@@ -427,8 +619,12 @@ def _motor(font_key, font_path, human_jitter):
 
     jitter = human_jitter if human_jitter is not None else HumanJitterConfig(
         enabled=False)
-    eng = TextEngine(font_key, jitter=jitter, font_path=font_path)
     pide_custom = bool(font_path) or bool(FONTS.get(font_key, {}).get("custom"))
+    if not pide_custom:
+        # Determinista sin importar el orden: la composición solo actúa
+        # en instancias futural (sans; classic comparte esos glifos).
+        _instalar_composicion_sans()
+    eng = TextEngine(font_key, jitter=jitter, font_path=font_path)
     if pide_custom and getattr(eng, "_custom", None) is None:
         raise ValueError(
             f"no se pudo cargar la fuente personalizada pedida "
@@ -437,17 +633,45 @@ def _motor(font_key, font_path, human_jitter):
     return eng
 
 
-def _comprobar_faltantes(eng, textos, ruta_plantilla):
-    if getattr(eng, "_custom", None) is None:
+def _comprobar_faltantes(eng, textos, ruta_plantilla, font_key=None,
+                         font_path=None):
+    """Ningún carácter se pierde en silencio.
+
+    ``textos``: lista de ``(texto, etiqueta)`` (p. ej. "bloque b3").
+    Con fuente personalizada comprueba contra la plantilla
+    (``_fal.comprobar_documento``) como antes. Con fuente integrada
+    (sans/futural, serif, mono) traza cada carácter distinto con una
+    instancia limpia del motor y exige al menos un segmento: si un
+    carácter no produce ninguno (y no es espacio) lanza ``ValueError``
+    nombrándolo y con los bloques/campos afectados, sin escribir salida.
+    """
+    if getattr(eng, "_custom", None) is not None:
+        from . import faltantes as _fal
+        from .api import FaltantesError
+        ruta = ruta_plantilla or "plantilla_faltantes.json"
+        faltan = _fal.comprobar_documento(
+            [(t, False) for t, _ in textos], eng._custom, ruta,
+            fuente_ref=eng._custom)
+        if faltan:
+            raise FaltantesError(faltan, ruta)
         return
-    from . import faltantes as _fal
-    from .api import FaltantesError
-    ruta = ruta_plantilla or "plantilla_faltantes.json"
-    faltan = _fal.comprobar_documento(
-        [(t, False) for t in textos], eng._custom, ruta,
-        fuente_ref=eng._custom)
+    from .fonts import TextEngine
+    from .jitter import HumanJitterConfig
+    eng_limpio = TextEngine(font_key or "sans",
+                            jitter=HumanJitterConfig(enabled=False),
+                            font_path=font_path)
+    faltan = _chars_sin_glifo(eng_limpio, textos)
     if faltan:
-        raise FaltantesError(faltan, ruta)
+        etiquetas = []
+        for ch in faltan:
+            for texto, etiqueta in textos:
+                if ch in texto and etiqueta not in etiquetas:
+                    etiquetas.append(etiqueta)
+        raise ValueError(
+            "glifo no disponible en la fuente: " +
+            ", ".join(f"{ch!r} (U+{ord(ch):04X})" for ch in faltan) +
+            "; no se escribe salida. Bloques/campos afectados: " +
+            ", ".join(etiquetas))
 
 
 def _validar_dentro(segs, que="salida"):
@@ -497,7 +721,9 @@ def _segmentos_bloques(layout, font_key="sans", font_path=None,
     campos, separadores = bloques_a_campos(layout, config.AREA_W, config.AREA_H)
     eng = _motor(font_key, font_path, human_jitter)
     if comprobar_faltantes:
-        _comprobar_faltantes(eng, [c["text"] for c in campos], ruta_plantilla)
+        _comprobar_faltantes(
+            eng, [(c["text"], c["_bloque_id"]) for c in campos],
+            ruta_plantilla, font_key=font_key, font_path=font_path)
 
     avisos = []
     segs = []
@@ -670,8 +896,10 @@ def campos_a_gcode(campos, font_key="sans", font_path=None,
         raise ValueError("no hay campos para generar")
     eng = _motor(font_key, font_path, human_jitter)
     if comprobar_faltantes:
-        _comprobar_faltantes(eng, [c["text"] for c in validados],
-                             ruta_plantilla)
+        _comprobar_faltantes(
+            eng, [(c["text"], f"campo {i}")
+                  for i, c in enumerate(validados, 1)],
+            ruta_plantilla, font_key=font_key, font_path=font_path)
 
     segs = []
     for i, campo in enumerate(validados, 1):

@@ -30,4 +30,27 @@ El editor es para que el humano edite, cree o modifique; no extrae la huella del
 - Validación física 1:1 con impresora, escáner y plotter reales (registro hoja-plotter con el origen/escala de calibración) y revisión final de la ronda E3/E4/E7.
 - Al girar la hoja guía, los campos ya creados no giran con ella.
 - Selector de fuente propia en la GUI de coordenadas (hoy `sans`; la CLI `--blocks` sí acepta `--font`/`--font-path`) y pestaña de bloques en la GUI Tk (hoy el editor de bloques es `editor.html` + CLI).
-- Límites E4: la vista previa es futural/`sans`, no la fuente propia de `--font-path`, y va sin jitter como la ruta de bloques por defecto. El español compuesto de la vista previa no sale en G-code `sans` hoy (futural no trae esos glifos y el motor los omite en silencio; verificado con `TextEngine`); con fuente propia que los tenga sí. Carácter no embebido ocupa hueco visible marcado, así que el wrap puede diferir del G-code `sans` cuando hay caracteres no embebidos o español. Arreglar el motor para que `sans` trace español (o avise) queda fuera de esta ronda: tocaría `fonts.py` y la equivalencia de `main`.
+- Límites E4: la vista previa es futural/`sans`, no la fuente propia de `--font-path`, y va sin jitter como la ruta de bloques por defecto. El español compuesto sale igual en G-code/PDF `sans` (ver correcciones 2026-12-24 noche abajo); carácter sin glifo aborta con error, no se omite.
+- Correcciones 2026-12-24 (noche), revisión final de Claude NO APTO sobre
+  c483564 (código DeepSeek C1/C2/M3 y ChatGPT M1/M2 al llegar DeepSeek a su
+  límite; Muse aplicó y probó): C1 la vista previa ya no se desplaza ni se
+  comprime (`.block` sin border/padding, marcas con outline/box-shadow).
+  C2 el español compuesto (á é í ó ú ü ñ Á É Í Ó Ú Ü Ñ ¡ ¿) se traza en
+  G-code/PDF `sans` igual que en la vista previa, con NFC; cualquier
+  carácter sin glifo en fuente integrada aborta nombrándolo y con los
+  bloques/campos afectados, sin escribir salida (antes ñ/acentos se
+  perdían en silencio con [OK]). En fuentes integradas no futural
+  (serif, sans-medium) el español da ese error; `classic` comparte los
+  glifos futural y compone igual. M1 Tk: foto con DPI <150 vacía ancho/alto,
+  el clic no crea campos y confirmar no basta hasta escribir los mm
+  reales. M2 Tk propone el origen centrado ((175-ancho*escala_x)/2,
+  (210-alto*escala_y)/2) al iniciar, cargar guía y cambiar hoja/escala,
+  sin pisar un origen tecleado a mano y desmarcando la confirmación.
+  M3 imagen corrupta en el HTML bloquea exportar de verdad
+  (`cargaFondoFallida`) hasta cargar una válida, quitar el fondo o
+  escribir mm y reconfirmar. Pruebas: `test_c2_sin_perdida_silenciosa.py`,
+  `test_editor_revision_c1_m3.py`, `test_editor_m1_m2.py` y Tk real con
+  xvfb (foto sin DPI -> clic sin mm -> escribir 210x297 -> confirmar ->
+  genera). Pendiente: validación física 1:1 (después de C1/C2), origen
+  real/pasos por mm/pluma levantada, paginación, colisiones, selector de
+  fuente en GUI y revalidación de Claude antes de main.
