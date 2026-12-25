@@ -1,6 +1,6 @@
 """md2gcode/ecuaciones.py — Compositor de ecuaciones con glifos del usuario.
 
-Orden del usuario 2026-12-14 (regla v2):
+Requisito 2026-12-14 (regla v2):
   - Las fórmulas se dibujan con los glifos del usuario cuando hay fuente
     personalizada (eng._custom).
   - Fracciones (barra), exponentes/subíndices (escalados y desplazados),
