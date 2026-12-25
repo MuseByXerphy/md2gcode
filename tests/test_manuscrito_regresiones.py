@@ -243,6 +243,40 @@ class TestM1Manifiesto(unittest.TestCase):
                              "anterior B")
             self.assertFalse(staging.exists())
 
+    def test_staging_a_medio_borrar_no_bloquea(self):
+        # m6: corte durante el rmtree tras restaurar deja manifiesto sin
+        # backups; ya va marcado comprometida y no bloquea lo siguiente.
+        import shutil
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / ".tmp-publicacion-test"
+            (staging / "backup").mkdir(parents=True)
+            (staging / "backup" / "0").write_text("anterior", encoding="utf-8")
+            (Path(tmp) / "dato.txt").write_text("nuevo", encoding="utf-8")
+            estados = [dict(nombre="dato.txt",
+                            dst=str(Path(tmp) / "dato.txt"),
+                            backup=str(staging / "backup" / "0"),
+                            tipo_anterior="archivo", enlace=None, tocada=True)]
+            M._escribir_manifiesto(str(staging), estados)
+            rmtree_real = shutil.rmtree
+
+            def rmtree_interrumpido(path, *a, **kw):
+                if str(path) == str(staging):
+                    rmtree_real(staging / "backup", ignore_errors=True)
+                    return
+                return rmtree_real(path, *a, **kw)
+
+            with mock.patch.object(M.shutil, "rmtree",
+                                   side_effect=rmtree_interrumpido):
+                M._recuperar_transacciones_pendientes(tmp)
+            self.assertEqual((Path(tmp) / "dato.txt").read_text(encoding="utf-8"),
+                             "anterior")
+            man = json.loads((staging / M._MANIFIESTO).read_text(encoding="utf-8"))
+            self.assertTrue(man["comprometida"])
+            M._publicar_transaccion(tmp, [("dato.txt", b"siguiente")])
+            self.assertEqual((Path(tmp) / "dato.txt").read_bytes(), b"siguiente")
+            self.assertFalse(staging.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

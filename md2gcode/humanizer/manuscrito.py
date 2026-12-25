@@ -211,6 +211,20 @@ def _escribir_manifiesto(staging, estados, comprometida=False):
     os.replace(tmp, ruta)
 
 
+def _marcar_manifiesto_comprometido(staging):
+    """Marca como resuelta una transaccion cuyo rollback ya se completo."""
+    ruta = os.path.join(staging, _MANIFIESTO)
+    tmp = ruta + ".tmp"
+    with open(ruta, encoding="utf-8") as f:
+        datos = json.load(f)
+    datos["comprometida"] = True
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(datos, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, ruta)
+
+
 def _recuperar_transacciones_pendientes(out):
     """Recupera publicaciones interrumpidas (kill -9/corte de luz) al iniciar.
 
@@ -259,6 +273,13 @@ def _recuperar_transacciones_pendientes(out):
                 estado = dict(nombre=nombre_salida, dst=os.path.join(out, nombre_salida),
                               backup=backup, tipo_anterior=tipo, enlace=e.get("enlace"))
                 _restaurar_entrada(estado)
+            # Restauracion completa: resolver el manifiesto antes de
+            # borrar backups; un corte en el borrado no debe dejar un
+            # manifiesto que exija backups ya desaparecidos (m6).
+            try:
+                _marcar_manifiesto_comprometido(staging)
+            except Exception:
+                pass
             shutil.rmtree(staging, ignore_errors=True)
         except Exception as e:
             raise RuntimeError(f"no se pudo recuperar la publicacion pendiente {staging}: {e}") from e
@@ -383,6 +404,12 @@ def _publicar_transaccion(out, entradas):
             raise RuntimeError(
                 f"publicacion fallida ({e}) y rollback incompleto ({'; '.join(errores)}); "
                 f"backup conservado en {staging}") from e
+        # Rollback completo: resolver el manifiesto antes de borrar los
+        # backups (m6); si marcarlo falla, manda el error original.
+        try:
+            _marcar_manifiesto_comprometido(staging)
+        except Exception:
+            pass
         shutil.rmtree(staging, ignore_errors=True)
         raise
     _escribir_manifiesto(staging, estados, comprometida=True)
