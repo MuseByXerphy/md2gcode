@@ -20,7 +20,7 @@ fuente sintética `md2gcode-glyphs/ejemplo/mi_letra_ejemplo.json` (3 glifos:
 
 | Paso | Archivo | Qué hace |
 |---|---|---|
-| 1 | `run_realista.py` | CLI real que usa usuario. Importa `md2gcode as m`, inyecta mejoras en tiempo de ejecución (monkey-patching, §7) y llama a `m.convert(...)` con `font_key="mi-letra"`, `output_format="pdf"`. |
+| 1 | `run_realista.py` | CLI real que usa el usuario. Importa `md2gcode as m`, inyecta mejoras en tiempo de ejecución (monkey-patching, §7) y llama a `m.convert(...)` con `font_key="mi-letra"`, `output_format="pdf"`. |
 | 2 | `md2gcode.py` | Motor. Parsea el Markdown, genera trazos (`Segment`) en mm y los escribe en un PDF vectorial de 175×210 mm por página (o G-code). |
 | 3 | `to_notebookCarta.py` | Post-proceso. Toma ese PDF y lo coloca dentro de lienzos Carta (215.9×279.4 mm), separando impares/pares para doble cara manual. |
 
@@ -614,7 +614,7 @@ funcionando, pero la salida cambiaría en todo lo visible:
 - Sin seed fija reproducible por página (el motor sin `--jitter-seed`
   usa `seed=None`, no determinista).
 
-Es decir: el motor solo no reproduce el PDF que usuario imprime hoy.
+Es decir: el motor solo no reproduce el PDF que el usuario imprime hoy.
 El refactor debe convertir estas inyecciones en parámetros/opciones
 reales del paquete, no eliminarlas.
 
@@ -878,7 +878,7 @@ md2gcode/
   `_apply_params`, `_build_jitter_cfg`, `update_preview`,
   `_redraw_canvas`, `reset_defaults`, `convert_file`), `launch_gui()`.
 - Depende de `tkinter` (opcional) y de `parse_gcode_strokes` para la
-  vista previa. Es el módulo más grande que menos usa usuario; se puede
+  vista previa. Es el módulo más grande que menos usa el usuario; se puede
   dejar para el final.
 
 ### 9.16. `ai_prompt.py` — textos largos
@@ -921,7 +921,7 @@ md2gcode/
 6. `pen.py` + `cli_realista.py` (eliminar el monkey-patching;
    convertir `BLANCOnn` y el jitter por-bloque en opciones nativas).
 7. `carta.py` (mover tal cual; independiente).
-8. `gui.py` (al final; la usa poco usuario).
+8. `gui.py` (al final; la usa poco el usuario).
 
 ---
 
@@ -930,7 +930,7 @@ md2gcode/
 ### 10.1. Documento de prueba
 
 Crear un `.md` de prueba que ejercite todo (no usar textos reales de
-usuario sin su permiso; basta un documento sintético con el mismo
+el usuario sin su permiso; basta un documento sintético con el mismo
 repertorio): H1 + H2 + H3, párrafos largos (varias páginas, para probar
 paginación), lista ordenada y con viñetas, tabla de 3–4 columnas con
 celda larga (wrap + salto de página con re-cabecera), `---`, bloque
