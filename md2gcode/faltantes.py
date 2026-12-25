@@ -1,6 +1,6 @@
 """md2gcode/faltantes.py — Detección de caracteres faltantes y plantilla.
 
-Orden del usuario 2026-12-14:
+Requisito 2026-12-14:
   - Las fórmulas se dibujan con los glifos del usuario.
   - Si al generar un archivo aparecen caracteres que aún no están indexados
     en su fuente (mi_letra.json), el programa genera una plantilla con esos
