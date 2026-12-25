@@ -27,7 +27,7 @@ NS = "{http://www.w3.org/2000/svg}"
 
 def variante(vid, w=100, h=50, baseline=40, x_height=40, color="#111111", tinta="negra", **extra):
     v = dict(id=vid, w=w, h=h, baseline=baseline, x_height=x_height, slant=0.0,
-             tinta=tinta, color=color,
+             tinta=tinta, color=color, aprobada=True, aprobacion="manual",
              contornos=[[[0, 0], [w, 0], [w, baseline], [0, baseline]]],
              bbox=[0, 0, w, h])
     v.update(extra)
@@ -134,21 +134,26 @@ class TestM5Caja(unittest.TestCase):
 
 
 class TestM3AprobacionPuerta(unittest.TestCase):
-    """m3: aprobacion='puerta' no se usa en silencio."""
+    """m3: solo aprobacion='manual' se usa; puerta y sin campo no."""
 
-    def test_puerta_no_se_usa_y_avisa(self):
+    def test_puerta_y_sin_campo_no_se_usan_y_avisan(self):
+        sin_campo = variante("v")
+        del sin_campo["aprobacion"]
         B = banco({
             "a": [variante("p", aprobada=True, aprobacion="puerta")],
             "b": [variante("m", aprobada=True, aprobacion="manual")],
-            "c": [variante("v")],
+            "c": [sin_campo],
+            "d": [variante("r", aprobada=False, aprobacion="manual")],
         })
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             P = M.variantes_usables(B)
         self.assertNotIn("a", P)
         self.assertIn("b", P)
-        self.assertIn("c", P)
-        self.assertIn("aprobacion='puerta'", err.getvalue())
+        self.assertNotIn("c", P)
+        self.assertNotIn("d", P)
+        self.assertIn("3 variante(s) sin aprobación manual", err.getvalue())
+        self.assertIn("reconstruye el banco", err.getvalue())
 
 
 class TestM2Plantilla(unittest.TestCase):
@@ -193,6 +198,49 @@ class TestM1Manifiesto(unittest.TestCase):
             staging = self._staging(tmp, True)
             M._recuperar_transacciones_pendientes(tmp)
             self.assertEqual((Path(tmp) / "banco.json").read_text(encoding="utf-8"), "nuevo")
+            self.assertFalse(staging.exists())
+
+    def test_segunda_recuperacion_completa_la_interrumpida(self):
+        # m1: restaurar copia, no consume el backup; si la recuperacion
+        # se interrumpe a mitad, la siguiente la completa.
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / ".tmp-publicacion-test"
+            (staging / "backup").mkdir(parents=True)
+            estados = []
+            for i, (nombre, anterior, actual) in enumerate((
+                    ("a.txt", "anterior A", "nuevo A"),
+                    ("b.txt", "anterior B", "nuevo B"))):
+                (staging / "backup" / str(i)).write_text(anterior, encoding="utf-8")
+                (Path(tmp) / nombre).write_text(actual, encoding="utf-8")
+                estados.append(dict(
+                    nombre=nombre, dst=str(Path(tmp) / nombre),
+                    backup=str(staging / "backup" / str(i)),
+                    tipo_anterior="archivo", enlace=None, tocada=True))
+            M._escribir_manifiesto(str(staging), estados)
+            original = M._restaurar_entrada
+            llamadas = []
+
+            def interrumpir(estado):
+                llamadas.append(estado["nombre"])
+                if len(llamadas) == 2:
+                    raise OSError("interrupcion simulada")
+                return original(estado)
+
+            with mock.patch.object(M, "_restaurar_entrada",
+                                   side_effect=interrumpir):
+                with self.assertRaises(RuntimeError):
+                    M._recuperar_transacciones_pendientes(tmp)
+            self.assertEqual((Path(tmp) / "a.txt").read_text(encoding="utf-8"),
+                             "anterior A")
+            self.assertEqual((Path(tmp) / "b.txt").read_text(encoding="utf-8"),
+                             "nuevo B")
+            self.assertTrue((staging / "backup" / "0").is_file())
+            M._recuperar_transacciones_pendientes(tmp)
+            self.assertEqual((Path(tmp) / "a.txt").read_text(encoding="utf-8"),
+                             "anterior A")
+            self.assertEqual((Path(tmp) / "b.txt").read_text(encoding="utf-8"),
+                             "anterior B")
             self.assertFalse(staging.exists())
 
 

@@ -154,29 +154,33 @@ def _quitar_entrada(ruta):
 
 
 def _restaurar_entrada(estado):
-    """Restaura una entrada tocada desde su backup (rollback).
+    """Restaura una entrada tocada desde su backup sin consumirlo.
 
-    Primero por renombre; si el renombre falla (p. ej. el mismo fallo que
-    rompio el intercambio), por copia: el backup no se borra hasta que la
-    restauracion termina, asi un rollback fallido no destruye la unica copia
-    del estado anterior."""
+    Copia, no renombra: el backup permanece hasta que toda la
+    transaccion termina, asi una recuperacion interrumpida puede
+    repetirse en la siguiente corrida. El destino actual (archivo,
+    directorio o enlace) se elimina primero: nunca se escribe a traves
+    de un enlace ni dentro de un directorio residual."""
     dst, backup, tipo = estado["dst"], estado["backup"], estado["tipo_anterior"]
+    if tipo == "archivo":
+        # Sobre un archivo regular copy2 sobrescribe sin borrar (si el
+        # borrado fue justo lo que fallo, el rollback no lo repite); un
+        # enlace o directorio en su sitio si se quita antes, para no
+        # escribir a traves del enlace.
+        if os.path.islink(dst) or os.path.isdir(dst):
+            _quitar_entrada(dst)
+        shutil.copy2(backup, dst, follow_symlinks=False)
+        return
+    _quitar_entrada(dst)
     if tipo == "ninguno":
-        _quitar_entrada(dst)
-    elif tipo == "enlace":
-        _quitar_entrada(dst)
+        return
+    if tipo == "enlace":
         os.symlink(estado["enlace"], dst)
-    elif tipo == "directorio":
-        _quitar_entrada(dst)
-        try:
-            os.replace(backup, dst)
-        except OSError:
-            shutil.copytree(backup, dst)
-    else:                                                 # archivo
-        try:
-            os.replace(backup, dst)
-        except OSError:
-            shutil.copy2(backup, dst)
+        return
+    if tipo == "directorio":
+        shutil.copytree(backup, dst, symlinks=True)
+        return
+    raise ValueError(f"tipo_anterior desconocido: {tipo!r}")
 
 
 _MANIFIESTO = "manifiesto.json"
@@ -1075,30 +1079,26 @@ def xh_efectiva(v):
 def variantes_usables(B, aprobados=None):
     """Variantes que el compositor puede usar: {palabra: [variantes]}.
 
-    Una variante marcada aprobada=false nunca se usa. Si se pasa una lista
-    de ids aprobados a mano, solo esos ids se usan. Sin lista, una variante
-    vieja sin campo 'aprobada' se trata como usable (banco anterior a H8);
-    las construidas ahora solo se publican con ids aprobados a mano y llevan
-    aprobada=True, aprobacion='manual'. Las variantes con
-    aprobacion='puerta' de bancos anteriores no se usan: hay que
-    reconstruirlas y aprobarlas manualmente."""
+    Solo se usan variantes con aprobacion='manual' y aprobada no False.
+    Las de aprobacion='puerta', sin campo aprobacion (banco anterior a
+    H8) o con cualquier otro valor no se usan: hay que reconstruir el
+    banco y aprobarlas manualmente. Si se pasa una lista de ids, ademas
+    solo esos ids se usan."""
     out = {}
-    rechazadas_puerta = 0
+    rechazadas = 0
     for tok, variantes in B["palabras"].items():
         usables = []
         for v in variantes:
-            if v.get("aprobacion") == "puerta":
-                rechazadas_puerta += 1
-                continue
-            if v.get("aprobada") is False:
+            if v.get("aprobacion") != "manual" or v.get("aprobada") is False:
+                rechazadas += 1
                 continue
             if aprobados is not None and v["id"] not in aprobados:
                 continue
             usables.append(v)
         if usables:
             out[tok] = usables
-    if rechazadas_puerta:
-        print(f"[aviso] {rechazadas_puerta} variante(s) con aprobacion='puerta' no se usan; "
+    if rechazadas:
+        print(f"[aviso] {rechazadas} variante(s) sin aprobación manual no se usan; "
               f"reconstruye el banco y aprueba manualmente los ids necesarios", file=sys.stderr)
     return out
 
@@ -1258,6 +1258,14 @@ def construir(a):
         print(f"No se construye: {e}", file=sys.stderr)
         return 2
     os.makedirs(a.out, exist_ok=True)
+    try:
+        # Recuperar una publicacion interrumpida antes de leer la salida
+        # anterior (plantilla marcada, banco); tambien se recupera al
+        # publicar, como proteccion entre ambas fases.
+        _recuperar_transacciones_pendientes(a.out)
+    except RuntimeError as e:
+        print(f"No se construye: {e}", file=sys.stderr)
+        return 2
     # Sin aprobados: solo diagnostico + plantilla, no se publica banco (H8).
     # Con aprobados (aunque la lista este vacia): solo esos ids pueden entrar.
     diagnostico = aprobados is None

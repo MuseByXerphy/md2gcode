@@ -93,7 +93,7 @@ def args_construir(pdf, trans, out, **kw):
 
 def variante(vid, w=100, h=50, baseline=40, x_height=40, color="#111111", tinta="negra", **extra):
     v = dict(id=vid, w=w, h=h, baseline=baseline, x_height=x_height, slant=0.0,
-             tinta=tinta, color=color,
+             tinta=tinta, color=color, aprobada=True, aprobacion="manual",
              contornos=[[[0, 0], [w, 0], [w, baseline], [0, baseline]]],
              bbox=[0, 0, w, h])
     v.update(extra)

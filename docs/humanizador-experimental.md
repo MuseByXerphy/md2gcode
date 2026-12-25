@@ -273,3 +273,13 @@ Muse; sin escaneos reales):
   hoja 6 10/16, juicio de parecido y grosor, conexión a G-code y
   revalidación de Claude antes de main. Hasta remediar, no aprobar
   renglones solo de mayúsculas, cifras o letras altas.
+- Revalidación de Claude 2026-12-24 (noche): APTO como experimental para
+  remedición y banco con aprobación manual. Menores cerrados después
+  (código ChatGPT, DeepSeek en límite): m1 la restauración copia sin
+  consumir el backup, así una recuperación interrumpida se completa en la
+  siguiente corrida, y construir recupera antes de leer la salida; m3 solo
+  se usan variantes `aprobacion="manual"` (puerta y bancos sin campo ya no
+  componen, con aviso). m5 no aplicaba: el nombre SVG ya lleva el id
+  completo, distinto entre casa/CASA. Pendiente lo mismo: hojas par/impar,
+  remedición 13/18 y 10/16, parecido/grosor, G-code y main solo con
+  decisión del usuario.
