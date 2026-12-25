@@ -385,12 +385,14 @@ class TestAprobacionManualIds(unittest.TestCase):
 
     def test_id_estable_y_sensible_a_palabra_y_caja(self):
         a = M.id_candidato(1, 2, 1, "Volumen", [100, 200, 260, 240], 300)
-        self.assertEqual(a, M.id_candidato(1, 2, 1, "volumen", [100, 200, 260, 240], 300))
+        self.assertEqual(a, M.id_candidato(1, 2, 1, "Volumen", [100, 200, 260, 240], 300))
+        # La caja distingue (M5): "Volumen" y "volumen" no comparten id.
+        self.assertNotEqual(a, M.id_candidato(1, 2, 1, "volumen", [100, 200, 260, 240], 300))
         self.assertRegex(a, r"^p1r2w1-[0-9a-f]{10}$")
         self.assertNotEqual(a, M.id_candidato(1, 2, 1, "titulo", [100, 200, 260, 240], 300))
-        self.assertNotEqual(a, M.id_candidato(1, 2, 1, "volumen", [130, 200, 290, 240], 300))
+        self.assertNotEqual(a, M.id_candidato(1, 2, 1, "Volumen", [130, 200, 290, 240], 300))
         # Misma caja fisica a otro dpi: mismo id.
-        self.assertEqual(a, M.id_candidato(1, 2, 1, "volumen", [200, 400, 520, 480], 600))
+        self.assertEqual(a, M.id_candidato(1, 2, 1, "Volumen", [200, 400, 520, 480], 600))
 
     def test_cargar_aprobados_texto_json_y_vacio(self):
         with tempfile.TemporaryDirectory() as tmp:

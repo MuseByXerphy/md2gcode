@@ -247,3 +247,29 @@ plantilla. Sin escaneos reales.
   `~/workspace/proactivity/humanizador-publicacion-atomica-muestra.png`.
 - Pendiente: lo mismo de antes (hojas par/impar, juicio de parecido, grosor,
   G-code, validación final de Claude antes de main).
+
+## Correcciones 2026-12-24 (noche): revisión final de Claude, NO APTO -> correcciones
+Claude revisó la cabeza 034ce0f: NO APTO para main. Publicación atómica
+cerrada ante excepciones. Fallos corregidos (código de DeepSeek, pruebas de
+Muse; sin escaneos reales):
+- M4 tamaños desiguales: `xh_normalizada` y `xh_efectiva` usan la mediana
+  `xh_hoja` en renglones normales; solo un título (`H >= 1.5*xh_hoja`)
+  conserva su H. Bancos con `xh_renglon`/`xh_hoja`/`xh_documento` se
+  recalculan con esta regla al componer.
+- M5 caja: la clave del banco, el id candidato y la búsqueda al componer
+  conservan mayúsculas/minúsculas. Sin coincidencia exacta, una única
+  variante de otra caja se usa con aviso; si hay varias, no se elige.
+  Bancos viejos con claves en minúscula siguen cargando; los ids de
+  palabras con mayúsculas cambian y hay que reaprob­arlos.
+- m1: la transacción de publicación deja `manifiesto.json` en el temporal
+  (con entradas tocadas y marca de comprometida); la siguiente corrida
+  recupera un corte de luz/kill -9 restaurando lo tocado o limpiando si ya
+  estaba comprometida. Temporal sin manifiesto: aviso, no se toca.
+- m2: la plantilla avisa que la lista reemplaza el banco, no acumula.
+- m3: variantes con `aprobacion="puerta"` ya no se usan; aviso y a
+  reconstruir/aprobar a mano.
+- Pruebas: `tests/test_manuscrito_regresiones.py` (12 nuevas).
+- Pendiente: hojas par/impar de texto conocido, remedición control 13/18 y
+  hoja 6 10/16, juicio de parecido y grosor, conexión a G-code y
+  revalidación de Claude antes de main. Hasta remediar, no aprobar
+  renglones solo de mayúsculas, cifras o letras altas.

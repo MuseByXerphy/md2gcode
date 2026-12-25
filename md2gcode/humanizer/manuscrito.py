@@ -61,7 +61,8 @@ try:
 except ImportError:
     import fitz
 
-norm = lambda s: unicodedata.normalize("NFC", s).lower()
+clave = lambda s: unicodedata.normalize("NFC", s)
+norm = lambda s: clave(s).lower()
 hx = lambda c: "#%02x%02x%02x" % tuple(int(np.clip(round(float(v)), 0, 255)) for v in c)
 num = lambda s: int(re.search(r"\d+", str(s)).group())
 
@@ -178,6 +179,87 @@ def _restaurar_entrada(estado):
             shutil.copy2(backup, dst)
 
 
+_MANIFIESTO = "manifiesto.json"
+
+
+def _escribir_manifiesto(staging, estados, comprometida=False):
+    datos = {
+        "version": 1,
+        "comprometida": bool(comprometida),
+        "entradas": [
+            {
+                "nombre": e["nombre"],
+                "tipo_anterior": e["tipo_anterior"],
+                "enlace": e["enlace"],
+                "tocada": bool(e.get("tocada")),
+                "backup": (os.path.basename(e["backup"])
+                           if e["tipo_anterior"] != "ninguno" else None),
+            }
+            for e in estados
+        ],
+    }
+    ruta = os.path.join(staging, _MANIFIESTO)
+    tmp = ruta + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(datos, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, ruta)
+
+
+def _recuperar_transacciones_pendientes(out):
+    """Recupera publicaciones interrumpidas (kill -9/corte de luz) al iniciar.
+
+    Si el manifiesto dice comprometida=True, la publicacion ya se completo y
+    solo quedan restos del temporal: se borran. Si no, se restaura cada
+    entrada tocada desde su backup y se borra el temporal; las no tocadas
+    conservan su estado anterior intacto y no se pisan. Sin manifiesto no
+    se toca nada (pudo quedar de una preparacion anterior a este
+    mecanismo): se avisa y se conserva."""
+    if not os.path.isdir(out):
+        return
+    for nombre in sorted(os.listdir(out)):
+        staging = os.path.join(out, nombre)
+        if not (nombre.startswith(".tmp-publicacion-") and os.path.isdir(staging)
+                and not os.path.islink(staging)):
+            continue
+        ruta_man = os.path.join(staging, _MANIFIESTO)
+        if not os.path.isfile(ruta_man):
+            print(f"[aviso] temporal de publicacion sin manifiesto; no se toca: {staging}",
+                  file=sys.stderr)
+            continue
+        try:
+            with open(ruta_man, encoding="utf-8") as f:
+                datos = json.load(f)
+            if not isinstance(datos, dict) or not isinstance(datos.get("entradas"), list):
+                raise ValueError("manifiesto invalido")
+            if datos.get("comprometida"):
+                shutil.rmtree(staging, ignore_errors=True)
+                continue
+            for e in datos["entradas"]:
+                if not isinstance(e, dict):
+                    raise ValueError("entrada de manifiesto invalida")
+                if not e.get("tocada", True):
+                    continue
+                nombre_salida = _nombre_salida(e.get("nombre"))
+                tipo = e.get("tipo_anterior")
+                if tipo not in ("ninguno", "archivo", "directorio", "enlace"):
+                    raise ValueError(f"tipo_anterior invalido en manifiesto: {tipo!r}")
+                backup = None
+                if tipo != "ninguno":
+                    b = e.get("backup")
+                    _nombre_salida(b)
+                    backup = os.path.join(staging, "backup", b)
+                    if not os.path.exists(backup):
+                        raise FileNotFoundError(f"falta el backup de {nombre_salida}: {backup}")
+                estado = dict(nombre=nombre_salida, dst=os.path.join(out, nombre_salida),
+                              backup=backup, tipo_anterior=tipo, enlace=e.get("enlace"))
+                _restaurar_entrada(estado)
+            shutil.rmtree(staging, ignore_errors=True)
+        except Exception as e:
+            raise RuntimeError(f"no se pudo recuperar la publicacion pendiente {staging}: {e}") from e
+
+
 def _publicar_transaccion(out, entradas):
     """Publica un conjunto de entradas de `out` como una sola transaccion.
 
@@ -218,6 +300,7 @@ def _publicar_transaccion(out, entradas):
             raise ValueError(f"contenido invalido para {nombre!r}: {type(datos).__name__}")
         normalizadas.append((nombre, datos, opciones or {}))
     os.makedirs(out, exist_ok=True)
+    _recuperar_transacciones_pendientes(out)
     for nombre, datos, _ in normalizadas:                 # preflight: no tocar nada si un destino no cuadra
         dst = os.path.join(out, nombre)
         if isinstance(datos, dict):
@@ -265,6 +348,7 @@ def _publicar_transaccion(out, entradas):
             elif datos is not None and not callable(datos):
                 _escribir_preparado(estado["preparado"], datos)
             estados.append(estado)
+        _escribir_manifiesto(staging, estados)
         # Instalacion en orden. La plantilla (callable) se genera aqui, en su
         # turno, con el banco ya intercambiado; si su generacion o cualquier
         # instalacion/borrado falla, el rollback de abajo lo deshace todo.
@@ -272,6 +356,7 @@ def _publicar_transaccion(out, entradas):
             if callable(datos):
                 _escribir_preparado(estado["preparado"], datos())
             estado["tocada"] = True
+            _escribir_manifiesto(staging, estados)
             if datos is None:
                 if estado["tipo_anterior"] != "ninguno":
                     _quitar_entrada(estado["dst"])
@@ -296,6 +381,7 @@ def _publicar_transaccion(out, entradas):
                 f"backup conservado en {staging}") from e
         shutil.rmtree(staging, ignore_errors=True)
         raise
+    _escribir_manifiesto(staging, estados, comprometida=True)
     shutil.rmtree(staging, ignore_errors=True)            # exito: backups ya no hacen falta
 
 
@@ -311,7 +397,7 @@ def id_candidato(pagina, renglon, pos, token, bbox, dpi):
     caja = [round(_num(v, "bbox") / float(dpi), 3) for v in bbox]
     if len(caja) != 4:
         raise ValueError(f"bbox de candidato invalida: {bbox!r}")
-    huella = hashlib.sha1(json.dumps([int(pagina), norm(str(token)), caja],
+    huella = hashlib.sha1(json.dumps([int(pagina), clave(str(token)), caja],
                                       ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()[:10]
     return f"p{int(pagina)}r{int(renglon)}w{int(pos)}-{huella}"
 
@@ -407,6 +493,9 @@ def _texto_plantilla(filas, marcados, publicados, avisos_escala):
         "#       --aprobados <esta carpeta>/plantilla_aprobados.txt",
         "# Sin --aprobados/--aprobar no se publica banco.json ni banco_svg/: la",
         "# corrida es solo diagnostico y el banco anterior queda intacto.",
+        "# Esta lista reemplaza el banco al publicar: no se acumula con lo ya",
+        "# publicado. Para conservar palabras ya publicadas, manten sus ids",
+        "# descomentados aqui (o pasalos con --aprobar en la misma corrida).",
         "# Verde en el debug = publicado; naranja = candidato aprobable no",
         "# publicado; rojo = excluido (aprobar su id no lo mete al banco).",
     ]
@@ -963,17 +1052,21 @@ def xh_efectiva(v):
     """Altura x con la que se normaliza una variante (H9).
 
     Se usa la del renglon corregida por la escala de la hoja
-    (xh_normalizada = xh_renglon * xh_documento / xh_hoja): todas las
-    palabras de un renglon comparten escala, asi se conserva su tamano
-    relativo y un titulo grande se lleva al tamano de la prosa sin que el
-    ruido de la altura x de una palabra suelta (ascendentes, tildes) la
-    encoja o agrande. Una hoja escaneada con zoom queda corregida por su
-    mediana frente a la del documento. Bancos viejos sin estos campos
-    caen a la x_height de la palabra."""
+    (xh_renglon * xh_documento / xh_hoja), salvo que el renglon sea un
+    titulo (xh_renglon >= 1.5 * xh_hoja): entonces se conserva su H para
+    que el titulo se normalice al tamano de la prosa. Un renglon normal
+    con H algo mayor por letras altas (p. ej. 'll 12 ff') no mueve la
+    escala: se usa la mediana de la hoja. Una hoja escaneada con zoom
+    queda corregida por su mediana frente a la del documento. Bancos
+    viejos sin estos campos caen a la x_height de la palabra; si traen
+    xh_renglon/xh_hoja/xh_documento se recalcula con esta regla aunque
+    tambien traigan una xh_normalizada antigua."""
+    if all(_es_numero(v.get(c)) and v[c] > 0 for c in ("xh_renglon", "xh_hoja", "xh_documento")):
+        h, hoja, doc = float(v["xh_renglon"]), float(v["xh_hoja"]), float(v["xh_documento"])
+        ref = h if h >= 1.5 * hoja else hoja
+        return float(ref * doc / hoja)
     if _es_numero(v.get("xh_normalizada")) and v["xh_normalizada"] > 0:
         return float(v["xh_normalizada"])
-    if all(_es_numero(v.get(c)) and v[c] > 0 for c in ("xh_renglon", "xh_hoja", "xh_documento")):
-        return float(v["xh_renglon"] * v["xh_documento"] / v["xh_hoja"])
     if _es_numero(v.get("xh_renglon")) and v["xh_renglon"] > 0:
         return float(v["xh_renglon"])
     return float(v["x_height"])
@@ -986,14 +1079,27 @@ def variantes_usables(B, aprobados=None):
     de ids aprobados a mano, solo esos ids se usan. Sin lista, una variante
     vieja sin campo 'aprobada' se trata como usable (banco anterior a H8);
     las construidas ahora solo se publican con ids aprobados a mano y llevan
-    aprobada=True, aprobacion='manual'."""
+    aprobada=True, aprobacion='manual'. Las variantes con
+    aprobacion='puerta' de bancos anteriores no se usan: hay que
+    reconstruirlas y aprobarlas manualmente."""
     out = {}
+    rechazadas_puerta = 0
     for tok, variantes in B["palabras"].items():
-        usables = [v for v in variantes
-                   if v.get("aprobada") is not False
-                   and (aprobados is None or v["id"] in aprobados)]
+        usables = []
+        for v in variantes:
+            if v.get("aprobacion") == "puerta":
+                rechazadas_puerta += 1
+                continue
+            if v.get("aprobada") is False:
+                continue
+            if aprobados is not None and v["id"] not in aprobados:
+                continue
+            usables.append(v)
         if usables:
             out[tok] = usables
+    if rechazadas_puerta:
+        print(f"[aviso] {rechazadas_puerta} variante(s) con aprobacion='puerta' no se usan; "
+              f"reconstruye el banco y aprueba manualmente los ids necesarios", file=sys.stderr)
     return out
 
 
@@ -1297,14 +1403,20 @@ def construir(a):
             escala_hoja = xh_hoja_pg / xh_doc if xh_doc else 1.0
             for i in entran:
                 w, tk = ws[i], toks[i]
+                h_renglon = float(g["H"])
+                if h_renglon < 1.5 * float(xh_hoja_pg):
+                    xh_ref = float(xh_hoja_pg)
+                else:
+                    xh_ref = h_renglon
+                xh_norm = round(xh_ref / float(escala_hoja), 4)
                 w.update(id=candidatos[i], pagina=pg, renglon=r, pos=i + 1,
                          aprobada=True, aprobacion="manual",
-                         xh_renglon=float(g["H"]), xh_hoja=xh_hoja_pg, xh_documento=xh_doc,
+                         xh_renglon=h_renglon, xh_hoja=xh_hoja_pg, xh_documento=xh_doc,
                          xh_hoja_origen=origen_xh,
                          escala_hoja=round(float(escala_hoja), 6),
-                         xh_normalizada=round(float(g["H"]) / escala_hoja, 4))
-                banco.setdefault(norm(tk), []).append(w)
-                nom = re.sub(r"\W", "_", norm(tk)) or "_"
+                         xh_normalizada=xh_norm)
+                banco.setdefault(clave(tk), []).append(w)
+                nom = re.sub(r"\W", "_", clave(tk)) or "_"
                 # Se juntan y se intercambian al final en temporal (H11): si
                 # la construccion falla o queda vacia, el banco anterior no
                 # queda mezclado ni reemplazado.
@@ -1502,17 +1614,35 @@ def componer(a):
     # sobre todo lo que haya en el archivo del banco.
     P = variantes_usables(B, aprobados)
     S = B.get("stats") or {}
-    toks = [norm(t) for t in a.frase.split()]
-    esta = [t in P for t in toks]
-    falta = sorted({t for t, e in zip(toks, esta) if not e})
-    sin_aprobar = sorted({t for t in falta if t in B["palabras"]})
-    print(json.dumps(dict(palabras=len(toks), cubiertas=sum(esta), cobertura=round(sum(esta) / max(1, len(toks)), 3),
+    toks_originales = [clave(t) for t in a.frase.split()]
+    resueltas, avisos_caja = [], []
+    for t in toks_originales:
+        if t in P:
+            resueltas.append(t)
+            continue
+        equivalentes = [k for k in P if norm(k) == norm(t)]
+        if len(equivalentes) == 1:
+            resueltas.append(equivalentes[0])
+            avisos_caja.append(f"palabra '{t}': sin coincidencia exacta de caja; se usa '{equivalentes[0]}'")
+        elif len(equivalentes) > 1:
+            resueltas.append(None)
+            avisos_caja.append(f"palabra '{t}': sin coincidencia exacta de caja y ambigua entre {equivalentes!r}; no se usa")
+        else:
+            resueltas.append(None)
+    for aviso in avisos_caja:
+        print(f"[aviso] {aviso}", file=sys.stderr)
+    esta = [r is not None for r in resueltas]
+    falta = sorted({t for t, e in zip(toks_originales, esta) if not e})
+    sin_aprobar = sorted({t for t in falta
+                          if t in B["palabras"] or any(norm(k) == norm(t) for k in B["palabras"])})
+    print(json.dumps(dict(palabras=len(toks_originales), cubiertas=sum(esta),
+                          cobertura=round(sum(esta) / max(1, len(toks_originales)), 3),
                           faltan=falta, sin_aprobar=sin_aprobar), ensure_ascii=False))
     if falta and not a.parcial:
         print("No se compone: faltan palabras reales aprobadas en el banco (no se inventan letras). "
               "--parcial las omite.", file=sys.stderr)
         return 2
-    toks = [t for t, e in zip(toks, esta) if e]
+    toks = [r for r in resueltas if r is not None]
     if not toks:
         return 2
     tin = a.tinta if a.tinta != "auto" else max(("azul", "negra"), key=lambda k: sum(any(v["tinta"] == k for v in P[t]) for t in toks))
